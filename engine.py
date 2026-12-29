@@ -307,26 +307,19 @@ class HSRAutomator:
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         self.sleep(wait)
 
-    def scroll(self, nx: float, ny: float, ticks: int, wait: float = 0.20, fast: bool = False) -> None:
+    def scroll(self, nx: float, ny: float, ticks: int, wait: float = 0.16, fast: bool = False) -> None:
         self.ensure_foreground()
         self.check_mouse_hijack()
         px, py = self.to_px(nx, ny)
         win32api.SetCursorPos((px, py))
         self._last_pos = (px, py)
-        time.sleep(0.02)
-        if fast:
-            chunk = -600 if ticks < 0 else 600
-            reps = max(1, (abs(ticks) + 4) // 5)
-            for _ in range(reps):
-                self.stopper.check()
-                win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, chunk, 0)
-                time.sleep(0.015)
-        else:
-            step = -120 if ticks < 0 else 120
-            for _ in range(abs(ticks)):
-                self.stopper.check()
-                win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, step, 0)
-                time.sleep(0.02)
+        time.sleep(0.015)
+        step = -120 if ticks < 0 else 120
+        interval = 0.004 if fast else 0.012
+        for _ in range(abs(ticks)):
+            self.stopper.check()
+            win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, step, 0)
+            time.sleep(interval)
         self.sleep(wait)
 
     def send_key(self, vk: int, ctrl: bool = False) -> None:
@@ -617,8 +610,9 @@ class HSRAutomator:
     def _click_toggle_lock_button(self) -> None:
         drawer_x, drawer_y = 0.850, 0.500
         pos: Optional[Tuple[float, float]] = None
-        for _ in range(3):
-            self.scroll(drawer_x, drawer_y, ticks=-55, wait=0.20, fast=True)
+        for _ in range(2):
+            # 45 rapid -120 notches (~0.18s) blasts Unity ScrollRect straight to the very bottom in one go
+            self.scroll(drawer_x, drawer_y, ticks=-45, wait=0.14, fast=True)
             items = self.ocr_region(0.70, 0.13, 0.99, 0.875)
             for cx, cy, txt in items:
                 if txt == "切换锁定" and 0.14 <= cy <= 0.865:
@@ -628,7 +622,7 @@ class HSRAutomator:
                 break
         if pos is None:
             raise AbortError("在右侧筛选栏底部未找到「切换锁定」按钮。")
-        self.click(pos[0], pos[1], wait=0.50)
+        self.click(pos[0], pos[1], wait=0.45)
 
     def click_toggle_lock_and_confirm(self) -> bool:
         """Blast-scrolls to bottom, clicks 切换锁定 -> 确认锁定. Returns True if locked any."""
@@ -852,19 +846,27 @@ class HSRAutomator:
         targets = [n.strip() for n in preset_names if n.strip()]
         if not targets:
             raise AbortError("没有可轮询的方案名称。")
-        total = len(targets)
-        self.log(f"\n══ 开始执行：一键轮询已存方案 ({targets[0]} ~ {targets[-1]}，共 {total} 个) ══")
+        remaining = set(targets)
+        total = len(remaining)
+        done_count = 0
+        skip_notches = 0  # Remember how far down we already cleared so we blast past done presets!
+
+        self.log(f"\n══ 开始执行：一键轮询已存方案（共 {total} 个，智能顺序免重复滑动） ══")
         self.ensure_bag_filter_open()
 
-        for idx, name in enumerate(targets, 1):
-            self.log(f"\n── 应用已存方案 [{name}] ({idx}/{total}) ──")
-            self.click(*UI["preset_list_btn"], wait=0.45)
+        while remaining:
+            self.click(*UI["preset_list_btn"], wait=0.38)
 
-            # 我的筛选方案 is full-screen: preset list is on the LEFT sidebar (x: 0.02..0.25, y: 0.10..0.86)
-            found_pos = None
+            # Instantly blast past already-completed top presets in one shot
+            if skip_notches > 0:
+                self.scroll(*UI["presets_left_scroll"], ticks=-skip_notches, wait=0.14, fast=True)
+
+            picked_name: Optional[str] = None
+            picked_y: float = 0.0
             prev_img: Optional[np.ndarray] = None
             stagnant = 0
-            for _ in range(28):
+
+            for _ in range(20):
                 crop = self.grab_crop(0.02, 0.10, 0.25, 0.86)
                 if prev_img is not None:
                     diff = float(np.abs(crop.astype(np.float32) - prev_img.astype(np.float32)).mean())
@@ -872,29 +874,38 @@ class HSRAutomator:
                 prev_img = crop
 
                 items = self.ocr_region(0.02, 0.10, 0.25, 0.86)
-                for cx, cy, txt in items:
-                    if txt.strip() == name and 0.11 <= cy <= 0.84:
-                        found_pos = (cx, cy)
-                        break
-                if found_pos is not None or stagnant >= 2:
+                # Pick whichever remaining target is highest on screen (zero wasted scrolling!)
+                matches = [
+                    (cy, txt.strip())
+                    for _, cy, txt in items
+                    if txt.strip() in remaining and 0.11 <= cy <= 0.84
+                ]
+                if matches:
+                    matches.sort(key=lambda x: x[0])
+                    picked_y, picked_name = matches[0]
                     break
-                self.scroll(*UI["presets_left_scroll"], ticks=-5, wait=0.22)
+                if stagnant >= 2:
+                    break
+                # Nothing left on this page -> jump a full page down and remember the offset
+                self.scroll(*UI["presets_left_scroll"], ticks=-10, wait=0.14, fast=True)
+                skip_notches += 10
 
-            if found_pos is None:
-                self.log(f"  [跳过] 左侧方案列表中未找到「{name}」，返回继续下一个。")
-                self.click(*UI["page_close_x"], wait=0.35)
-                continue
+            if picked_name is None:
+                self.log(f"  [提示] 列表中未找到剩余方案：{sorted(remaining)}，结束轮询。")
+                self.click(*UI["page_close_x"], wait=0.30)
+                break
 
-            # Click preset card on left sidebar, then click 应用 at bottom-right (0.888, 0.912)
-            self.click(0.12, found_pos[1], wait=0.25)
-            self.click(*UI["presets_apply_btn"], wait=0.50)
+            done_count += 1
+            remaining.remove(picked_name)
+            self.log(f"\n── 应用已存方案 [{picked_name}] ({done_count}/{total}) ──")
+            self.click(0.12, picked_y, wait=0.18)
+            self.click(*UI["presets_apply_btn"], wait=0.40)
 
-            # Back on 背包 -> 遗器 with filter drawer open: blast-scroll to bottom & lock!
             self.click_toggle_lock_and_confirm()
             if progress_cb:
-                progress_cb(idx / total * 100.0)
+                progress_cb(done_count / total * 100.0)
 
-        self.click(*UI["reset_btn"], wait=0.25)
+        self.click(*UI["reset_btn"], wait=0.22)
         self.log("\n✓ 已存方案全部轮询锁定完成！")
 
     # ------------------------------------------------------------------
