@@ -388,9 +388,20 @@ class HSRAutomator:
             out.append((cx, cy, txt.strip()))
         return out
 
+    def wait_for_filter_modal(self, timeout: float = 1.2) -> bool:
+        """Verifies the 筛选规则 modal actually opened before clicking inside it (prevents clicking the bag)."""
+        end = time.perf_counter() + timeout
+        while time.perf_counter() < end:
+            self.stopper.check()
+            items = self.ocr_region(0.19, 0.21, 0.36, 0.30)
+            if any("筛选规则" in t for _, _, t in items):
+                return True
+            time.sleep(0.12)
+        return False
+
     def open_drawer_section(self, section_name: str) -> None:
         drawer_x, drawer_y = 0.850, 0.500
-        self.scroll(drawer_x, drawer_y, ticks=40, wait=0.16, fast=True)
+        self.scroll(drawer_x, drawer_y, ticks=25, wait=0.22, fast=True)
         prev_img: Optional[np.ndarray] = None
         stagnant = 0
         for _ in range(18):
@@ -419,13 +430,17 @@ class HSRAutomator:
                     candidates.sort(key=lambda p: p[1])
                     _, cy = candidates[0]
                     if cy <= 0.865:
-                        self.click(0.850, cy, wait=0.28)
-                        return
-                self.scroll(drawer_x, drawer_y, ticks=-5, wait=0.16)
+                        # Click 点击选择 and verify 筛选规则 modal actually opened (retry once if needed)
+                        for _attempt in range(2):
+                            self.click(0.850, cy, wait=0.35)
+                            if self.wait_for_filter_modal(timeout=1.0):
+                                return
+                        raise AbortError(f"点击「{section_name} -> 点击选择」后未检测到「筛选规则」弹窗，已安全中止（防误点背包）。")
+                self.scroll(drawer_x, drawer_y, ticks=-5, wait=0.20)
                 continue
             if stagnant >= 2:
                 break
-            self.scroll(drawer_x, drawer_y, ticks=-8, wait=0.16)
+            self.scroll(drawer_x, drawer_y, ticks=-8, wait=0.20)
         raise AbortError(f"在右侧筛选栏未找到「{section_name} -> 点击选择」，请确认处于筛选面板。")
 
     def select_sets_in_tab(self, tab_key: str, target_sets: List[str]) -> List[str]:
@@ -516,7 +531,7 @@ class HSRAutomator:
             for m in sorted(remaining):
                 missing.append(f"{part}·{m}")
 
-        self.click(*UI["modal_confirm"], wait=0.28)
+        self.click(*UI["modal_confirm"], wait=0.38)
         return missing
 
     def select_sub_stats(self, sub_stats: List[str], min_count: int) -> List[str]:
@@ -557,7 +572,7 @@ class HSRAutomator:
             if remaining and pass_idx < 2:
                 self.scroll(*UI["scroll_center"], ticks=-6, wait=0.18)
 
-        self.click(*UI["modal_confirm"], wait=0.28)
+        self.click(*UI["modal_confirm"], wait=0.38)
         return sorted(remaining)
 
     def save_filter_preset(self, preset_name: str) -> None:
@@ -679,7 +694,7 @@ class HSRAutomator:
             self.open_drawer_section("套装")
             missing_sets.extend(self.select_sets_in_tab("tab_cavern", step["cavern_sets"]))
             missing_sets.extend(self.select_sets_in_tab("tab_planar", step["planar_sets"]))
-            self.click(*UI["modal_confirm"], wait=0.28)
+            self.click(*UI["modal_confirm"], wait=0.38)
 
         if missing_sets or missing_main or missing_sub:
             msg = f"第 {idx} 步有未识别项："
@@ -849,15 +864,16 @@ class HSRAutomator:
         remaining = set(targets)
         total = len(remaining)
         done_count = 0
-        skip_notches = 0  # Remember how far down we already cleared so we blast past done presets!
+        skip_notches = 0
+        retried_from_top = False
 
         self.log(f"\n══ 开始执行：一键轮询已存方案（共 {total} 个，智能顺序免重复滑动） ══")
         self.ensure_bag_filter_open()
 
         while remaining:
-            self.click(*UI["preset_list_btn"], wait=0.45)
+            self.click(*UI["preset_list_btn"], wait=0.50)
 
-            # Fast-skip already-cleared top region with a safe 2-notch cushion so nothing is ever overshot
+            # Fast-skip already-cleared top region with a safe 2-notch cushion (0 on first pass so top item 30 is always checked!)
             if skip_notches > 2:
                 self.scroll(*UI["presets_left_scroll"], ticks=-(skip_notches - 2), wait=0.22, fast=True)
 
@@ -867,17 +883,18 @@ class HSRAutomator:
             stagnant = 0
 
             for _ in range(30):
-                crop = self.grab_crop(0.02, 0.10, 0.25, 0.86)
+                # Top edge starts at y=0.08 so the very first preset (e.g. "30" at y~0.105) is never clipped!
+                crop = self.grab_crop(0.02, 0.08, 0.25, 0.87)
                 if prev_img is not None:
                     diff = float(np.abs(crop.astype(np.float32) - prev_img.astype(np.float32)).mean())
                     stagnant = stagnant + 1 if diff < 1.5 else 0
                 prev_img = crop
 
-                items = self.ocr_region(0.02, 0.10, 0.25, 0.86)
+                items = self.ocr_region(0.02, 0.08, 0.25, 0.87)
                 matches = [
                     (cy, txt.strip())
                     for _, cy, txt in items
-                    if txt.strip() in remaining and 0.11 <= cy <= 0.84
+                    if txt.strip() in remaining and 0.09 <= cy <= 0.85
                 ]
                 if matches:
                     matches.sort(key=lambda x: x[0])
@@ -885,20 +902,26 @@ class HSRAutomator:
                     break
                 if stagnant >= 2:
                     break
-                # Safe 5-notch step (~2-3 items) guarantees overlap and zero skipped presets
                 self.scroll(*UI["presets_left_scroll"], ticks=-5, wait=0.18, fast=True)
                 skip_notches += 4
 
             if picked_name is None:
+                if not retried_from_top and skip_notches > 0:
+                    # Fallback safety sweep: go back to the very top to catch any missed top item
+                    self.log(f"  [兜底检查] 回到最顶部复查剩余方案：{sorted(remaining)}")
+                    retried_from_top = True
+                    skip_notches = 0
+                    self.click(*UI["page_close_x"], wait=0.35)
+                    continue
                 self.log(f"  [提示] 列表中未找到剩余方案：{sorted(remaining)}，结束轮询。")
                 self.click(*UI["page_close_x"], wait=0.30)
                 break
 
+            retried_from_top = False
             done_count += 1
             remaining.remove(picked_name)
             self.log(f"\n── 应用已存方案 [{picked_name}] ({done_count}/{total}) ──")
             self.click(0.12, picked_y, wait=0.22)
-            # Wait 0.65s for 我的筛选方案 -> 背包遗器 page transition to finish before scrolling/clicking 切换锁定
             self.click(*UI["presets_apply_btn"], wait=0.65)
 
             self.click_toggle_lock_and_confirm()
