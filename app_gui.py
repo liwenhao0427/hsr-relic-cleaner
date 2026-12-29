@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-星穹遗器助手 — 浅色清透现代 UI（参考望月 Moongazer 配色）
-支持游戏内同款交互逻辑的快速编辑、一键复制 AI Agent 编辑提示词、自动切前台与三大独立工具。
+星穹遗器助手 — 浅蓝白清透现代 UI（参考望月配色）
+内置水月 V4.8 全部 7 套方案（A~F + 艾莲版），支持方案级新建/复制/重命名/删除、
+步骤级游戏同款可视化编辑、自定义中文筛选方案名、一键复制 AI 提示词与自动切前台。
 """
 
 from __future__ import annotations
@@ -12,11 +13,12 @@ import os
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont
+from PyQt5.QtGui import QFont, QIcon, QIntValidator, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -29,6 +31,7 @@ from PyQt5.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -37,7 +40,6 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
-    QSpinBox,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -57,13 +59,13 @@ from engine import (
     find_hsr_window,
     focus_hsr_window,
     get_app_dir,
+    get_bundled_resource,
     is_admin,
     load_plans_file,
 )
 
 APP_TITLE = "星穹遗器助手 · V4.8"
 
-# Complete official V4.8 set lists & valid stats per part (mirrors in-game UI)
 ALL_CAVERN_SETS = [
     "云无留迹的过客", "野穗伴行的快枪手", "净庭教宗的圣骑士", "密林卧雪的猎人",
     "街头出身的拳王", "戍卫风雪的铁卫", "熔岩锻铸的火匠", "繁星璀璨的天才",
@@ -98,350 +100,406 @@ PART_MAIN_STATS: Dict[str, List[str]] = {
 
 ALL_SUB_STATS = ["生命%", "攻击%", "防御%", "速度", "暴击率", "暴击伤害", "击破特攻", "效果命中"]
 
-# Moongazer-inspired Light Mist-Blue & Pure White QSS (high contrast, crisp & airy)
-QSS = """
-QMainWindow, QDialog {
+
+def _asset_url(rel: str) -> str:
+    return get_bundled_resource(rel).as_posix()
+
+
+def build_qss() -> str:
+    check_url = _asset_url("assets/check.png")
+    chevron_url = _asset_url("assets/chevron_down.png")
+    return f"""
+QMainWindow, QDialog {{
     background-color: #EEF2FA;
     color: #182033;
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 13px;
-}
+}}
 
-QWidget#Root {
+QWidget#Root {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F4F7FD, stop:1 #E6ECF8);
     color: #182033;
-}
+}}
 
-QWidget {
+QWidget {{
     color: #182033;
-}
+}}
 
-QFrame#Sidebar {
+QFrame#Sidebar {{
     background-color: #FFFFFF;
     border-right: 1px solid #E2E7F2;
-}
+}}
 
-QLabel#BrandTitle {
-    color: #182033;
-    font-size: 17px;
-    font-weight: 700;
-}
-
-QLabel#BrandSub {
-    color: #6E7B94;
-    font-size: 11px;
-}
-
-QPushButton#NavBtn {
-    background-color: transparent;
-    color: #4A5670;
-    border: none;
-    border-radius: 10px;
-    text-align: left;
-    padding: 10px 14px;
-    font-size: 13px;
-    font-weight: 600;
-}
-QPushButton#NavBtn:hover {
-    background-color: #F2F5FC;
-    color: #182033;
-}
-QPushButton#NavBtn[active="true"] {
-    background-color: #EAF1FF;
-    color: #2E66E7;
-    border-left: 3px solid #2E66E7;
-}
-
-QFrame#Card {
-    background-color: #FFFFFF;
-    border: 1px solid #E2E7F2;
-    border-radius: 14px;
-}
-
-QFrame#DangerCard {
-    background-color: #FFF7F7;
-    border: 1px solid #F5C8C8;
-    border-radius: 14px;
-}
-
-QLabel#SectionTitle {
+QLabel#BrandTitle {{
     color: #182033;
     font-size: 15px;
     font-weight: 700;
-}
+}}
 
-QLabel#CardTitle {
+QLabel#BrandSub {{
+    color: #6E7B94;
+    font-size: 11px;
+}}
+
+QPushButton#NavBtn {{
+    background-color: transparent;
+    color: #4A5670;
+    border: none;
+    border-radius: 9px;
+    text-align: left;
+    padding: 9px 12px;
+    font-size: 13px;
+    font-weight: 600;
+}}
+QPushButton#NavBtn:hover {{
+    background-color: #F2F5FC;
+    color: #182033;
+}}
+QPushButton#NavBtn[active="true"] {{
+    background-color: #EAF1FF;
+    color: #2E66E7;
+    border-left: 3px solid #2E66E7;
+}}
+
+QFrame#Card {{
+    background-color: #FFFFFF;
+    border: 1px solid #E2E7F2;
+    border-radius: 13px;
+}}
+
+QFrame#DangerCard {{
+    background-color: #FFF7F7;
+    border: 1px solid #F5C8C8;
+    border-radius: 13px;
+}}
+
+QLabel#SectionTitle {{
     color: #182033;
     font-size: 14px;
     font-weight: 700;
-}
+}}
 
-QLabel#Muted {
+QLabel#CardTitle {{
+    color: #182033;
+    font-size: 13px;
+    font-weight: 700;
+}}
+
+QLabel#Muted {{
     color: #68758E;
-    font-size: 12px;
-}
+    font-size: 11.5px;
+}}
 
-QLabel#BadgeOk {
+QLabel#BadgeOk {{
     background-color: #EAF8F1;
     color: #167E4D;
     border: 1px solid #BEE6D0;
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 5px 8px;
     font-size: 11px;
     font-weight: 600;
-}
-QLabel#BadgeWarn {
+}}
+QLabel#BadgeWarn {{
     background-color: #FFF6E5;
     color: #B36A00;
     border: 1px solid #F2D69E;
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 5px 8px;
     font-size: 11px;
     font-weight: 600;
-}
+}}
 
-QPushButton#PrimaryBtn {
+QPushButton#PrimaryBtn {{
     background-color: #3B71E8;
     color: #FFFFFF;
     border: none;
-    border-radius: 10px;
-    padding: 9px 18px;
-    font-size: 13px;
+    border-radius: 9px;
+    padding: 8px 16px;
+    font-size: 12.5px;
     font-weight: 700;
-}
-QPushButton#PrimaryBtn:hover {
+}}
+QPushButton#PrimaryBtn:hover {{
     background-color: #2A60D8;
-}
-QPushButton#PrimaryBtn:disabled {
+}}
+QPushButton#PrimaryBtn:disabled {{
     background-color: #B8C7E8;
     color: #F5F7FC;
-}
+}}
 
-QPushButton#SecondaryBtn {
+QPushButton#SecondaryBtn {{
     background-color: #FFFFFF;
     color: #2A344B;
     border: 1px solid #D5DCEA;
-    border-radius: 9px;
-    padding: 7px 13px;
+    border-radius: 8px;
+    padding: 6px 11px;
     font-size: 12px;
     font-weight: 600;
-}
-QPushButton#SecondaryBtn:hover {
+}}
+QPushButton#SecondaryBtn:hover {{
     background-color: #F4F7FD;
     border-color: #9BB4EA;
     color: #2E66E7;
-}
-QPushButton#SecondaryBtn:disabled {
+}}
+QPushButton#SecondaryBtn:disabled {{
     background-color: #F5F7FA;
     color: #A2ADC2;
-}
+}}
 
-QPushButton#AccentBtn {
+QPushButton#AccentBtn {{
     background-color: #EAF1FF;
     color: #2E66E7;
     border: 1px solid #C2D6FF;
-    border-radius: 9px;
-    padding: 7px 13px;
+    border-radius: 8px;
+    padding: 6px 11px;
     font-size: 12px;
     font-weight: 700;
-}
-QPushButton#AccentBtn:hover {
+}}
+QPushButton#AccentBtn:hover {{
     background-color: #DCE8FF;
     border-color: #8FB1FA;
-}
+}}
 
-QPushButton#DangerBtn {
+QPushButton#DangerBtn {{
     background-color: #E04848;
     color: #FFFFFF;
     border: none;
-    border-radius: 10px;
-    padding: 9px 16px;
-    font-size: 13px;
+    border-radius: 9px;
+    padding: 8px 14px;
+    font-size: 12.5px;
     font-weight: 700;
-}
-QPushButton#DangerBtn:hover {
+}}
+QPushButton#DangerBtn:hover {{
     background-color: #C93636;
-}
-QPushButton#DangerBtn:disabled {
+}}
+QPushButton#DangerBtn:disabled {{
     background-color: #F0B6B6;
     color: #FFF5F5;
-}
+}}
 
-QComboBox, QSpinBox, QLineEdit {
+QComboBox, QLineEdit {{
     background-color: #FFFFFF;
     color: #182033;
     border: 1px solid #D5DCEA;
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 5px 10px;
     min-height: 20px;
-}
-QComboBox:hover, QSpinBox:hover, QLineEdit:hover, QLineEdit:focus {
+}}
+QComboBox:hover, QLineEdit:hover, QLineEdit:focus {{
     border-color: #3B71E8;
-}
-QComboBox::drop-down {
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 26px;
     border: none;
-    width: 24px;
-}
-QComboBox QAbstractItemView {
+}}
+QComboBox::down-arrow {{
+    image: url({chevron_url});
+    width: 12px;
+    height: 12px;
+}}
+QComboBox QAbstractItemView {{
     background-color: #FFFFFF;
     color: #182033;
     selection-background-color: #EAF1FF;
     selection-color: #2E66E7;
     border: 1px solid #D5DCEA;
-}
+    outline: 0;
+}}
 
-QCheckBox {
+QCheckBox {{
     color: #1F2940;
     spacing: 8px;
-    font-size: 13px;
-}
-QCheckBox::indicator {
+    font-size: 12.5px;
+}}
+QCheckBox::indicator {{
     width: 17px;
     height: 17px;
     border-radius: 5px;
-    border: 1px solid #C2CCE0;
+    border: 1.5px solid #C0CADF;
     background-color: #FFFFFF;
-}
-QCheckBox::indicator:hover {
+}}
+QCheckBox::indicator:hover {{
     border-color: #3B71E8;
-}
-QCheckBox::indicator:checked {
+    background-color: #F4F8FF;
+}}
+QCheckBox::indicator:checked {{
     background-color: #3B71E8;
     border-color: #3B71E8;
-}
+    image: url({check_url});
+}}
 
-QSlider::groove:horizontal {
-    height: 6px;
+/* Sleek Number Stepper */
+QFrame#StepperBox {{
+    background-color: #FFFFFF;
+    border: 1px solid #D5DCEA;
+    border-radius: 8px;
+}}
+QFrame#StepperBox:hover {{
+    border-color: #3B71E8;
+}}
+QPushButton#StepperBtn {{
+    background-color: #F4F7FD;
+    color: #3B4966;
+    border: none;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 700;
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
+}}
+QPushButton#StepperBtn:hover {{
+    background-color: #EAF1FF;
+    color: #2E66E7;
+}}
+QLineEdit#StepperEdit {{
+    border: none;
+    background: transparent;
+    color: #182033;
+    font-weight: 700;
+    padding: 0px 2px;
+    min-height: 20px;
+}}
+
+QSlider::groove:horizontal {{
+    height: 5px;
     background: #DCE3F2;
     border-radius: 3px;
-}
-QSlider::handle:horizontal {
+}}
+QSlider::handle:horizontal {{
     background: #3B71E8;
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 14px;
     margin: -5px 0;
     border-radius: 7px;
-}
-QSlider::sub-page:horizontal {
+}}
+QSlider::sub-page:horizontal {{
     background: #3B71E8;
     border-radius: 3px;
-}
+}}
 
-QProgressBar {
+QProgressBar {{
     background-color: #E6ECF8;
     border: none;
-    border-radius: 5px;
-    height: 8px;
-}
-QProgressBar::chunk {
+    border-radius: 4px;
+    height: 7px;
+}}
+QProgressBar::chunk {{
     background-color: #3B71E8;
-    border-radius: 5px;
-}
+    border-radius: 4px;
+}}
 
-QTextEdit, QTextBrowser {
+QTextEdit, QTextBrowser {{
     background-color: #F8FAFE;
     color: #1E283D;
     border: 1px solid #E2E7F2;
     border-radius: 10px;
-    padding: 10px;
+    padding: 8px;
     font-family: "Consolas", "Microsoft YaHei UI", monospace;
     font-size: 12px;
-}
+}}
 
-QTableWidget {
+QTableWidget {{
     background-color: #FFFFFF;
     alternate-background-color: #F8FAFE;
     color: #182033;
     border: 1px solid #E2E7F2;
-    border-radius: 12px;
+    border-radius: 11px;
     gridline-color: #EDF1F8;
     selection-background-color: #EAF1FF;
     selection-color: #2E66E7;
-}
-QHeaderView::section {
+}}
+QHeaderView::section {{
     background-color: #F3F6FC;
     color: #46536E;
-    padding: 9px 10px;
+    padding: 8px 8px;
     border: none;
     border-bottom: 1px solid #E2E7F2;
     font-weight: 700;
     font-size: 12px;
-}
+}}
 
-QTabWidget::pane {
+QTabWidget::pane {{
     background-color: #FFFFFF;
     border: 1px solid #E2E7F2;
     border-radius: 10px;
     padding: 8px;
-}
-QTabBar::tab {
+}}
+QTabBar::tab {{
     background-color: #EEF2FA;
     color: #54617D;
     border: none;
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;
-    padding: 8px 16px;
+    padding: 7px 14px;
     margin-right: 4px;
     font-weight: 600;
-}
-QTabBar::tab:selected {
+}}
+QTabBar::tab:selected {{
     background-color: #FFFFFF;
     color: #2E66E7;
     border: 1px solid #E2E7F2;
     border-bottom: none;
-}
+}}
 
-QScrollBar:vertical {
+QScrollBar:vertical {{
     background: transparent;
     width: 8px;
     margin: 2px;
-}
-QScrollBar::handle:vertical {
+}}
+QScrollBar::handle:vertical {{
     background: #C9D3E6;
     border-radius: 4px;
     min-height: 28px;
-}
-QScrollBar::handle:vertical:hover {
+}}
+QScrollBar::handle:vertical:hover {{
     background: #9DB0D4;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0px;
-}
+}}
 """
+
 
 ABOUT_HTML = """
 <style>
   body { font-family: "Microsoft YaHei UI"; color: #1E283D; line-height: 1.7; background: #FFFFFF; }
-  h3 { color: #2E66E7; margin-top: 14px; margin-bottom: 6px; }
+  h3 { color: #2E66E7; margin-top: 12px; margin-bottom: 5px; }
   li { margin-bottom: 4px; }
   code { background: #EEF3FD; color: #2554C7; padding: 2px 6px; border-radius: 4px; font-family: Consolas; }
   .warn { color: #D93838; font-weight: bold; }
 </style>
-<h3>当前内置筛选方案</h3>
+<h3>当前内置筛选方案（水月 V4.8 第八版）</h3>
 <ul>
-  <li><b>方案来源</b>：水月《崩坏：星穹铁道 V4.8 遗器筛选执行方案 第八版》（适配 4.8 艾莲、耀嘉音）</li>
-  <li><b>默认方案</b>：<code>方案 A · 30 步零多锁</code> — 完整覆盖 34 套外圈隧洞遗器 + 26 套内圈位面饰品，共 205 次套装勾选，<b>0 漏筛、0 多锁</b>。</li>
-  <li><b>可选扩展</b>：可按需勾选「追加艾莲可选保留 2 条」（异端暴击衣 + 繁星冰伤球/充能绳）。</li>
+  <li><b>全部内置 7 套方案供自由切换</b>（均覆盖 34 外圈 + 26 内圈、205 次套装勾选、0 漏筛）：
+    <ul>
+      <li><code>方案A · 30步 零多锁</code>（最稳推荐）</li>
+      <li><code>方案A+艾莲 · 32步</code>（在方案A基础上含艾莲可选保留 2 条）</li>
+      <li><code>方案B · 29步（多锁46）</code> / <code>方案C · 28步（多锁231）</code> / <code>方案D · 27步（多锁487）</code> / <code>方案E · 25步（多锁747）</code> / <code>方案F · 22步 极限精简（多锁2255）</code></li>
+    </ul>
+  </li>
 </ul>
 
-<h3>快速编辑与 AI Agent 协作</h3>
+<h3>快速编辑、自定义命名与 AI 协作</h3>
 <ul>
-  <li>在「方案预览与编辑」页可直接<b>双击任意步骤</b>打开与游戏内一致的编辑窗口（隧洞遗器/位面饰品、6 部位主属性、副属性有效词条数），改完点「保存配置」即可生效。</li>
-  <li>点击 <b>「复制 AI 编辑提示词」</b> 会把完整的 JSON 结构规范与 60 套遗器标准名称复制到剪贴板，直接发给任意 AI（如 ChatGPT / Claude / Antigravity / Cursor）即可让它帮你生成或修改专属 <code>plans.json</code>。</li>
+  <li>支持<b>新建方案 / 复制当前方案 / 重命名 / 删除</b>，并在「方案预览与编辑」页<b>双击任意步骤</b>打开游戏同款编辑窗口，可自定义每步的<code>游戏内保存方案名</code>（支持中文与数字，自动通过剪贴板粘贴输入）。</li>
+  <li>点击 <b>「复制 AI 编辑提示词」</b> 会复制完整的 JSON 规范与 60 套遗器官方名称，直接发给任意 AI Agent 即可帮你定制或升级新版本 <code>plans.json</code>。</li>
 </ul>
 
 <h3>推荐清理流程</h3>
 <ol>
   <li>游戏停在 <b>背包 → 遗器</b>（或 <b>遗器分解</b>）顶部「全部」页签并点开左下角筛选面板。</li>
-  <li>（可选）若需彻底重筛 0 级胚子，可先在「独立工具」执行 <b>全部解除锁定（仅限 0 级）</b>（仅允许在遗器分解页执行，不碰已强化成品）。</li>
-  <li>点击 <b>开始批量筛选并锁定</b>，程序会自动将游戏窗口切至前台并完成筛选、高速滚底锁定。</li>
-  <li>全部锁定完毕后，可手动清理或使用「独立工具 → <b>自动分解未锁定 0 级遗器</b>」。</li>
+  <li>（可选）若需彻底重筛 0 级胚子，先在「独立工具」执行 <b>全部解除锁定（仅限 0 级）</b>（仅允许在分解页执行，不碰已强化成品）。</li>
+  <li>点击 <b>开始批量筛选并锁定</b>，程序自动将游戏切至前台并完成筛选、保存方案与高速滚底锁定。</li>
+  <li>全部锁完后，手动清理或使用「独立工具 → <b>自动分解未锁定 0 级遗器</b>」。</li>
 </ol>
 
 <h3>工作原理与免责声明</h3>
 <ul>
   <li>本工具为非官方玩家自制工具，与米哈游 / HoYoverse 无任何关联。</li>
-  <li>仅通过前台截屏本地离线 OCR（RapidOCR）识别文字并模拟鼠标/键盘操作，<b>不读取或修改游戏内存、不注入进程、不修改游戏文件、不拦截网络数据包</b>。</li>
+  <li>仅通过前台截屏本地离线 OCR（RapidOCR）识别文字并模拟鼠标/键盘输入，<b>不读取或修改游戏内存、不注入进程、不修改游戏文件、不拦截网络数据包</b>。</li>
   <li>随时按 <code>Esc</code> / <code>F12</code>、大幅移动鼠标或游戏失焦都会立即中止。</li>
   <li class="warn">请自行了解并承担使用第三方自动化操作工具可能带来的风险。</li>
 </ul>
@@ -451,7 +509,7 @@ ABOUT_HTML = """
 def build_ai_edit_prompt(plans_path: Path) -> str:
     return f"""请你帮我编辑《崩坏：星穹铁道》遗器自动筛选工具的配置文件 `plans.json`（文件路径：`{plans_path}`）。
 
-### 1. JSON 结构规范
+### 1. JSON 结构规范（支持多套方案与自定义游戏内保存方案名）
 ```json
 {{
   "version": "custom",
@@ -462,6 +520,7 @@ def build_ai_edit_prompt(plans_path: Path) -> str:
       "steps": [
         {{
           "step": 1,
+          "preset_name": "01",
           "parts": ["头部", "手部", "脚部", "位面球", "连结绳"],
           "cavern_sets": ["应天涉远的卜者", "闪耀功勋魔法少女"],
           "planar_sets": ["天国@直播间"],
@@ -477,13 +536,12 @@ def build_ai_edit_prompt(plans_path: Path) -> str:
         }}
       ]
     }}
-  }},
-  "optional_ellen": []
+  }}
 }}
 ```
 
 ### 2. 必须遵守的约束
-- `step` 从 `1` 开始连续递增整数。
+- `step` 从 `1` 开始连续递增整数；`preset_name` 为保存到游戏「筛选方案」里的名称（支持中文、英文、数字，如 `"01"` 或 `"双暴1"`，留空则默认按序号命名）。
 - `parts` 必须与 `main_stats` 的键完全一致，合法部位：`{", ".join(PART_ORDER)}`。
 - 各部位合法主词条简写（工具会自动映射游戏内文案）：
   - 头部：`生命值`
@@ -494,10 +552,10 @@ def build_ai_edit_prompt(plans_path: Path) -> str:
   - 连结绳：`{", ".join(PART_MAIN_STATS["连结绳"])}`
 - 合法副词条简写：`{", ".join(ALL_SUB_STATS)}`；如果不设副词条，填 `"sub_stats": []` 且 `"sub_min_count": 0`。
 - 合法外圈（隧洞遗器，34套）：`{"、".join(ALL_CAVERN_SETS)}`
-- 合法内圈（位面饰品，26套）：`{"、".join(ALL_PLANAR_SETS)}`
+- 合法内圈（位面饰品，30套）：`{"、".join(ALL_PLANAR_SETS)}`
 
 ### 3. 我的修改需求
-（请在这里写下你的需求，例如：新增某角色专属筛选步骤 / 删除不刷的套装 / 合并精简步骤 等）
+（请在这里写下你的需求，例如：新增某角色专属方案 / 删除不刷的套装 / 给每一步起好记的中文方案名 等）
 """
 
 
@@ -507,13 +565,77 @@ def format_set_summary(sets: List[str]) -> str:
     return f"({len(sets)}) " + "、".join(sets)
 
 
+class NumberStepper(QFrame):
+    """Modern compact [ − ] [ N ] [ + ] stepper replacing boxy QSpinBox."""
+
+    valueChanged = pyqtSignal(int)
+
+    def __init__(self, minimum: int = 1, maximum: int = 99, value: int = 1, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("StepperBox")
+        self._min = minimum
+        self._max = maximum
+        self._val = max(minimum, min(maximum, value))
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(3, 2, 3, 2)
+        lay.setSpacing(2)
+
+        self.btn_dec = QPushButton("−")
+        self.btn_dec.setObjectName("StepperBtn")
+        self.btn_dec.setCursor(Qt.PointingHandCursor)
+        self.btn_dec.clicked.connect(lambda: self.setValue(self._val - 1))
+
+        self.edit = QLineEdit(str(self._val))
+        self.edit.setObjectName("StepperEdit")
+        self.edit.setAlignment(Qt.AlignCenter)
+        self.edit.setFixedWidth(34)
+        self.edit.setValidator(QIntValidator(minimum, maximum, self))
+        self.edit.editingFinished.connect(self._on_edit_done)
+
+        self.btn_inc = QPushButton("+")
+        self.btn_inc.setObjectName("StepperBtn")
+        self.btn_inc.setCursor(Qt.PointingHandCursor)
+        self.btn_inc.clicked.connect(lambda: self.setValue(self._val + 1))
+
+        lay.addWidget(self.btn_dec)
+        lay.addWidget(self.edit)
+        lay.addWidget(self.btn_inc)
+        self.setFixedHeight(30)
+
+    def _on_edit_done(self) -> None:
+        txt = self.edit.text().strip()
+        if txt.lstrip("-").isdigit():
+            self.setValue(int(txt))
+        else:
+            self.edit.setText(str(self._val))
+
+    def value(self) -> int:
+        return self._val
+
+    def setRange(self, minimum: int, maximum: int) -> None:
+        self._min = minimum
+        self._max = maximum
+        self.edit.setValidator(QIntValidator(minimum, maximum, self))
+        self.setValue(self._val)
+
+    def setValue(self, val: int) -> None:
+        clamped = max(self._min, min(self._max, int(val)))
+        changed = clamped != self._val
+        self._val = clamped
+        self.edit.setText(str(self._val))
+        if changed:
+            self.valueChanged.emit(self._val)
+
+
 class StepEditorDialog(QDialog):
-    """Game-like step editor: Sets (Cavern/Planar tabs), Main Stats (6 Part tabs), Sub Stats."""
+    """Game-like step editor: Preset Name + Sets (Cavern/Planar) + Main Stats (6 Parts) + Sub Stats."""
 
     def __init__(self, step_data: dict, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"编辑筛选步骤 · 第 {step_data.get('step', '?')} 步")
-        self.resize(760, 600)
+        self.resize(700, 560)
+        self.setMinimumSize(560, 440)
         self.step_data = copy.deepcopy(step_data)
 
         self.cavern_cbs: Dict[str, QCheckBox] = {}
@@ -522,13 +644,21 @@ class StepEditorDialog(QDialog):
         self.sub_cbs: Dict[str, QCheckBox] = {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 14)
-        layout.setSpacing(12)
+        layout.setContentsMargins(14, 14, 14, 12)
+        layout.setSpacing(10)
+
+        # Preset name editor bar
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("游戏内保存方案名："))
+        self.edt_preset_name = QLineEdit(str(self.step_data.get("preset_name", f"{self.step_data.get('step', 1):02d}")))
+        self.edt_preset_name.setPlaceholderText("例如：01、双暴1、击破（留空则自动按序号命名）")
+        name_row.addWidget(self.edt_preset_name, 1)
+        layout.addLayout(name_row)
 
         tabs = QTabWidget()
-        tabs.addTab(self._build_sets_tab(), "  1. 套装（外圈 / 内圈）  ")
-        tabs.addTab(self._build_main_tab(), "  2. 部位与主属性  ")
-        tabs.addTab(self._build_sub_tab(), "  3. 副属性与词条数  ")
+        tabs.addTab(self._build_sets_tab(), " 1. 套装（外圈 / 内圈） ")
+        tabs.addTab(self._build_main_tab(), " 2. 部位与主属性 ")
+        tabs.addTab(self._build_sub_tab(), " 3. 副属性与词条数 ")
         layout.addWidget(tabs, 1)
 
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -546,7 +676,6 @@ class StepEditorDialog(QDialog):
         v.setContentsMargins(6, 6, 6, 6)
         v.setSpacing(8)
 
-        # Include any custom set names from JSON that aren't in built-in list
         merged = list(all_sets)
         for s in selected:
             if s not in merged:
@@ -559,7 +688,7 @@ class StepEditorDialog(QDialog):
 
         btn_all = QPushButton("全选")
         btn_all.setObjectName("SecondaryBtn")
-        btn_none = QPushButton("全部清除")
+        btn_none = QPushButton("清空")
         btn_none.setObjectName("SecondaryBtn")
         bar.addWidget(btn_all)
         bar.addWidget(btn_none)
@@ -570,8 +699,8 @@ class StepEditorDialog(QDialog):
         scroll.setFrameShape(QFrame.NoFrame)
         inner = QWidget()
         grid = QGridLayout(inner)
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(10)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(9)
 
         sel_set = set(selected)
         for i, name in enumerate(merged):
@@ -611,7 +740,7 @@ class StepEditorDialog(QDialog):
         v.setContentsMargins(6, 6, 6, 6)
         v.setSpacing(8)
 
-        tip = QLabel("与游戏内逻辑一致：在某个部位下勾选主词条，即表示筛选该部位；留空则不筛选该部位。")
+        tip = QLabel("与游戏内一致：某部位下勾选主词条即筛选该部位；留空则不筛选该部位。")
         tip.setObjectName("Muted")
         v.addWidget(tip)
 
@@ -620,11 +749,11 @@ class StepEditorDialog(QDialog):
         for part in PART_ORDER:
             p_widget = QWidget()
             pv = QVBoxLayout(p_widget)
-            pv.setContentsMargins(12, 12, 12, 12)
+            pv.setContentsMargins(10, 10, 10, 10)
             pv.setSpacing(10)
 
             bar = QHBoxLayout()
-            b_all = QPushButton("全选本部位主词条")
+            b_all = QPushButton("全选本部位")
             b_all.setObjectName("SecondaryBtn")
             b_clr = QPushButton("清空本部位")
             b_clr.setObjectName("SecondaryBtn")
@@ -634,8 +763,8 @@ class StepEditorDialog(QDialog):
             pv.addLayout(bar)
 
             grid = QGridLayout()
-            grid.setHorizontalSpacing(24)
-            grid.setVerticalSpacing(12)
+            grid.setHorizontalSpacing(22)
+            grid.setVerticalSpacing(11)
             self.main_cbs[part] = {}
             cur_list = set(existing_main.get(part, []))
             for idx, stat in enumerate(PART_MAIN_STATS[part]):
@@ -656,15 +785,13 @@ class StepEditorDialog(QDialog):
     def _build_sub_tab(self) -> QWidget:
         wrap = QWidget()
         v = QVBoxLayout(wrap)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(12, 12, 12, 12)
         v.setSpacing(14)
 
         row_cnt = QHBoxLayout()
-        row_cnt.addWidget(QLabel("包含以下任意属性的词条数（0 表示不设副词条）："))
-        self.spn_sub_min = QSpinBox()
-        self.spn_sub_min.setRange(0, 4)
-        self.spn_sub_min.setValue(int(self.step_data.get("sub_min_count", 0)))
-        row_cnt.addWidget(self.spn_sub_min)
+        row_cnt.addWidget(QLabel("包含以下任意属性的词条数（0 = 不设副词条）："))
+        self.stp_sub_min = NumberStepper(0, 4, int(self.step_data.get("sub_min_count", 0)))
+        row_cnt.addWidget(self.stp_sub_min)
         row_cnt.addStretch(1)
         btn_clr = QPushButton("清空副词条")
         btn_clr.setObjectName("SecondaryBtn")
@@ -673,8 +800,8 @@ class StepEditorDialog(QDialog):
         v.addLayout(row_cnt)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(28)
-        grid.setVerticalSpacing(14)
+        grid.setHorizontalSpacing(26)
+        grid.setVerticalSpacing(13)
         cur_sub = set(self.step_data.get("sub_stats", []))
         for idx, stat in enumerate(ALL_SUB_STATS):
             cb = QCheckBox(stat)
@@ -688,7 +815,7 @@ class StepEditorDialog(QDialog):
     def _clear_sub(self) -> None:
         for cb in self.sub_cbs.values():
             cb.setChecked(False)
-        self.spn_sub_min.setValue(0)
+        self.stp_sub_min.setValue(0)
 
     def _on_accept(self) -> None:
         cav = [name for name, cb in self.cavern_cbs.items() if cb.isChecked()]
@@ -706,7 +833,7 @@ class StepEditorDialog(QDialog):
             return
 
         sub_stats = [st for st, cb in self.sub_cbs.items() if cb.isChecked()]
-        sub_min = self.spn_sub_min.value()
+        sub_min = self.stp_sub_min.value()
         if not sub_stats:
             sub_min = 0
         elif sub_min <= 0:
@@ -714,6 +841,7 @@ class StepEditorDialog(QDialog):
         elif sub_min > len(sub_stats):
             sub_min = len(sub_stats)
 
+        self.step_data["preset_name"] = self.edt_preset_name.text().strip()
         self.step_data["parts"] = parts
         self.step_data["cavern_sets"] = cav
         self.step_data["planar_sets"] = pla
@@ -733,8 +861,12 @@ class RelicCleanerWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        self.resize(1120, 760)
-        self.setMinimumSize(960, 660)
+        self.resize(880, 620)
+        self.setMinimumSize(640, 480)
+
+        ico_path = get_bundled_resource("assets/app.ico")
+        if ico_path.exists():
+            self.setWindowIcon(QIcon(str(ico_path)))
 
         self.plans_path: Path = ensure_default_plans_file()
         self.plans_data: dict = {}
@@ -771,26 +903,35 @@ class RelicCleanerWindow(QMainWindow):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        # ---- Left Sidebar (Moongazer crisp white) ----
+        # ---- Compact Left Sidebar ----
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(210)
+        sidebar.setFixedWidth(176)
         sb_layout = QVBoxLayout(sidebar)
-        sb_layout.setContentsMargins(14, 20, 14, 16)
-        sb_layout.setSpacing(6)
+        sb_layout.setContentsMargins(12, 16, 12, 14)
+        sb_layout.setSpacing(5)
 
-        brand = QLabel("✦ 星穹遗器助手")
-        brand.setObjectName("BrandTitle")
-        sub = QLabel("V4.8 零多锁 · 可视化配置")
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(8)
+        png_path = get_bundled_resource("assets/app.png")
+        if png_path.exists():
+            icon_lbl = QLabel()
+            icon_lbl.setPixmap(QPixmap(str(png_path)).scaled(26, 26, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            brand_row.addWidget(icon_lbl)
+        brand_txt = QLabel("星穹遗器助手")
+        brand_txt.setObjectName("BrandTitle")
+        brand_row.addWidget(brand_txt, 1)
+        sb_layout.addLayout(brand_row)
+
+        sub = QLabel("V4.8 全方案 · 可配置工具")
         sub.setObjectName("BrandSub")
-        sb_layout.addWidget(brand)
         sb_layout.addWidget(sub)
-        sb_layout.addSpacing(16)
+        sb_layout.addSpacing(12)
 
         self.nav_buttons: List[QPushButton] = []
         nav_items = [
             ("▶  运行中心", 0),
-            ("✎  方案预览与编辑", 1),
+            ("✎  方案预览编辑", 1),
             ("⚙  独立工具", 2),
             ("ℹ  说明与声明", 3),
         ]
@@ -804,12 +945,12 @@ class RelicCleanerWindow(QMainWindow):
 
         sb_layout.addStretch(1)
 
-        btn_ai_sb = QPushButton("📋 复制 AI 编辑提示词")
+        btn_ai_sb = QPushButton("📋 复制 AI 提示词")
         btn_ai_sb.setObjectName("AccentBtn")
         btn_ai_sb.setCursor(Qt.PointingHandCursor)
         btn_ai_sb.clicked.connect(self._copy_ai_prompt)
         sb_layout.addWidget(btn_ai_sb)
-        sb_layout.addSpacing(8)
+        sb_layout.addSpacing(6)
 
         self.lbl_admin_badge = QLabel("管理员权限 ✓" if is_admin() else "非管理员 ⚠")
         self.lbl_admin_badge.setObjectName("BadgeOk" if is_admin() else "BadgeWarn")
@@ -821,7 +962,7 @@ class RelicCleanerWindow(QMainWindow):
         self.lbl_game_badge.setAlignment(Qt.AlignCenter)
         sb_layout.addWidget(self.lbl_game_badge)
 
-        tip = QLabel("随时按 Esc / F12 急停")
+        tip = QLabel("急停：Esc / F12")
         tip.setObjectName("BrandSub")
         tip.setAlignment(Qt.AlignCenter)
         sb_layout.addWidget(tip)
@@ -831,8 +972,8 @@ class RelicCleanerWindow(QMainWindow):
         # ---- Right Content Area ----
         right_wrap = QWidget()
         right_layout = QVBoxLayout(right_wrap)
-        right_layout.setContentsMargins(20, 18, 20, 16)
-        right_layout.setSpacing(12)
+        right_layout.setContentsMargins(14, 14, 14, 12)
+        right_layout.setSpacing(10)
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_run_page())
@@ -841,19 +982,19 @@ class RelicCleanerWindow(QMainWindow):
         self.stack.addWidget(self._build_about_page())
         right_layout.addWidget(self.stack, 1)
 
-        # Global bottom status bar + progress + stop
+        # Global bottom status bar
         self.bottom_bar = QFrame()
         self.bottom_bar.setObjectName("Card")
         bb_layout = QVBoxLayout(self.bottom_bar)
-        bb_layout.setContentsMargins(14, 10, 14, 10)
-        bb_layout.setSpacing(6)
+        bb_layout.setContentsMargins(12, 8, 12, 8)
+        bb_layout.setSpacing(5)
 
         row_top = QHBoxLayout()
         self.lbl_run_status = QLabel("就绪 · 点击运行将自动切回《崩坏：星穹铁道》前台")
-        self.lbl_run_status.setStyleSheet("color: #2E66E7; font-weight: 700;")
+        self.lbl_run_status.setStyleSheet("color: #2E66E7; font-weight: 700; font-size: 12.5px;")
         row_top.addWidget(self.lbl_run_status, 1)
 
-        self.btn_stop = QPushButton("■  紧急停止 (Esc / F12)")
+        self.btn_stop = QPushButton("■  急停 (Esc/F12)")
         self.btn_stop.setObjectName("DangerBtn")
         self.btn_stop.setCursor(Qt.PointingHandCursor)
         self.btn_stop.setEnabled(False)
@@ -876,89 +1017,95 @@ class RelicCleanerWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
-        # Card 1: Config
+        # Card 1: Plan & Plan Management
         card1 = QFrame()
         card1.setObjectName("Card")
         c1 = QVBoxLayout(card1)
-        c1.setContentsMargins(16, 14, 16, 14)
+        c1.setContentsMargins(14, 12, 14, 12)
         c1.setSpacing(8)
 
-        title1 = QLabel("筛选方案配置")
-        title1.setObjectName("SectionTitle")
-        c1.addWidget(title1)
-
         r1 = QHBoxLayout()
+        lbl1 = QLabel("当前方案")
+        lbl1.setObjectName("SectionTitle")
+        r1.addWidget(lbl1)
         self.cmb_plan = QComboBox()
-        self.cmb_plan.setMinimumWidth(320)
+        self.cmb_plan.setMinimumWidth(140)
+        self.cmb_plan.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.cmb_plan.currentIndexChanged.connect(self._on_plan_changed)
         r1.addWidget(self.cmb_plan, 1)
-
-        btn_import = QPushButton("导入 JSON")
-        btn_import.setObjectName("SecondaryBtn")
-        btn_import.setCursor(Qt.PointingHandCursor)
-        btn_import.clicked.connect(self._import_json)
-        r1.addWidget(btn_import)
-
-        btn_dir = QPushButton("打开配置目录")
-        btn_dir.setObjectName("SecondaryBtn")
-        btn_dir.setCursor(Qt.PointingHandCursor)
-        btn_dir.clicked.connect(self._open_config_dir)
-        r1.addWidget(btn_dir)
         c1.addLayout(r1)
+
+        r_btns = QHBoxLayout()
+        r_btns.setSpacing(6)
+        for text, slot in [
+            ("＋ 新建方案", self._new_plan),
+            ("⧉ 复制方案", self._duplicate_plan),
+            ("✎ 重命名", self._rename_plan),
+            ("删除", self._delete_plan),
+        ]:
+            b = QPushButton(text)
+            b.setObjectName("SecondaryBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            r_btns.addWidget(b)
+
+        r_btns.addStretch(1)
+        b_imp = QPushButton("导入 JSON")
+        b_imp.setObjectName("SecondaryBtn")
+        b_imp.setCursor(Qt.PointingHandCursor)
+        b_imp.clicked.connect(self._import_json)
+        r_btns.addWidget(b_imp)
+
+        b_dir = QPushButton("配置目录")
+        b_dir.setObjectName("SecondaryBtn")
+        b_dir.setCursor(Qt.PointingHandCursor)
+        b_dir.clicked.connect(self._open_config_dir)
+        r_btns.addWidget(b_dir)
+        c1.addLayout(r_btns)
 
         self.lbl_config_info = QLabel("")
         self.lbl_config_info.setObjectName("Muted")
+        self.lbl_config_info.setWordWrap(True)
         c1.addWidget(self.lbl_config_info)
         layout.addWidget(card1)
 
-        # Card 2: Options
+        # Card 2: Execution Options
         card2 = QFrame()
         card2.setObjectName("Card")
         c2 = QVBoxLayout(card2)
-        c2.setContentsMargins(16, 14, 16, 14)
-        c2.setSpacing(10)
+        c2.setContentsMargins(14, 12, 14, 12)
+        c2.setSpacing(9)
 
-        title2 = QLabel("运行参数")
-        title2.setObjectName("SectionTitle")
-        c2.addWidget(title2)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(22)
-        grid.setVerticalSpacing(10)
-
-        self.chk_5star = QCheckBox("只筛选 5 星遗器（推荐）")
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(16)
+        self.chk_5star = QCheckBox("只筛 5 星")
         self.chk_5star.setChecked(True)
-        self.chk_save_preset = QCheckBox("同时按序号保存为游戏内筛选方案 (01~30)")
-        self.chk_ellen = QCheckBox("追加艾莲可选保留 2 条")
-        self.chk_semi = QCheckBox("半自动模式（每步弹窗确认后再锁定）")
-
-        grid.addWidget(self.chk_5star, 0, 0)
-        grid.addWidget(self.chk_save_preset, 0, 1)
-        grid.addWidget(self.chk_ellen, 1, 0)
-        grid.addWidget(self.chk_semi, 1, 1)
-        c2.addLayout(grid)
+        self.chk_save_preset = QCheckBox("保存为游戏内筛选方案")
+        self.chk_save_preset.setChecked(True)  # Default ON per user request
+        self.chk_semi = QCheckBox("半自动（每步确认）")
+        opt_row.addWidget(self.chk_5star)
+        opt_row.addWidget(self.chk_save_preset)
+        opt_row.addWidget(self.chk_semi)
+        opt_row.addStretch(1)
+        c2.addLayout(opt_row)
 
         r_ctrl = QHBoxLayout()
-        r_ctrl.setSpacing(10)
-        r_ctrl.addWidget(QLabel("步骤范围："))
-        self.spn_start = QSpinBox()
-        self.spn_start.setRange(1, 99)
-        self.spn_start.setValue(1)
-        r_ctrl.addWidget(self.spn_start)
-        r_ctrl.addWidget(QLabel("至"))
-        self.spn_end = QSpinBox()
-        self.spn_end.setRange(1, 99)
-        self.spn_end.setValue(30)
-        r_ctrl.addWidget(self.spn_end)
+        r_ctrl.setSpacing(8)
+        r_ctrl.addWidget(QLabel("步骤："))
+        self.stp_start = NumberStepper(1, 99, 1)
+        r_ctrl.addWidget(self.stp_start)
+        r_ctrl.addWidget(QLabel("~"))
+        self.stp_end = NumberStepper(1, 99, 30)
+        r_ctrl.addWidget(self.stp_end)
 
-        r_ctrl.addSpacing(18)
-        r_ctrl.addWidget(QLabel("操作速度："))
+        r_ctrl.addSpacing(10)
+        r_ctrl.addWidget(QLabel("速度："))
         self.sld_speed = QSlider(Qt.Horizontal)
         self.sld_speed.setRange(7, 15)
         self.sld_speed.setValue(10)
-        self.sld_speed.setFixedWidth(120)
+        self.sld_speed.setFixedWidth(90)
         self.lbl_speed_val = QLabel("1.0x")
         self.lbl_speed_val.setStyleSheet("color: #2E66E7; font-weight: 700;")
         self.sld_speed.valueChanged.connect(lambda v: self.lbl_speed_val.setText(f"{v / 10:.1f}x"))
@@ -977,11 +1124,11 @@ class RelicCleanerWindow(QMainWindow):
 
         # Log Console
         log_header = QHBoxLayout()
-        lbl_log = QLabel("实时运行日志")
+        lbl_log = QLabel("实时日志")
         lbl_log.setObjectName("CardTitle")
         log_header.addWidget(lbl_log)
         log_header.addStretch(1)
-        btn_clear_log = QPushButton("清空日志")
+        btn_clear_log = QPushButton("清空")
         btn_clear_log.setObjectName("SecondaryBtn")
         btn_clear_log.setCursor(Qt.PointingHandCursor)
         btn_clear_log.clicked.connect(lambda: self.txt_log.clear())
@@ -999,74 +1146,50 @@ class RelicCleanerWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
 
-        # Toolbar card for quick editing + AI prompt copy
         tb_card = QFrame()
         tb_card.setObjectName("Card")
         tb = QHBoxLayout(tb_card)
-        tb.setContentsMargins(12, 10, 12, 10)
-        tb.setSpacing(8)
+        tb.setContentsMargins(10, 8, 10, 8)
+        tb.setSpacing(6)
 
-        btn_add = QPushButton("＋ 新增步骤")
-        btn_add.setObjectName("SecondaryBtn")
-        btn_add.setCursor(Qt.PointingHandCursor)
-        btn_add.clicked.connect(self._add_step)
-        tb.addWidget(btn_add)
-
-        btn_edit = QPushButton("✎ 编辑步骤")
-        btn_edit.setObjectName("AccentBtn")
-        btn_edit.setCursor(Qt.PointingHandCursor)
-        btn_edit.clicked.connect(self._edit_selected_step)
-        tb.addWidget(btn_edit)
-
-        btn_del = QPushButton("删除")
-        btn_del.setObjectName("SecondaryBtn")
-        btn_del.setCursor(Qt.PointingHandCursor)
-        btn_del.clicked.connect(self._delete_selected_step)
-        tb.addWidget(btn_del)
-
-        btn_up = QPushButton("↑ 上移")
-        btn_up.setObjectName("SecondaryBtn")
-        btn_up.setCursor(Qt.PointingHandCursor)
-        btn_up.clicked.connect(lambda: self._move_selected_step(-1))
-        tb.addWidget(btn_up)
-
-        btn_dn = QPushButton("↓ 下移")
-        btn_dn.setObjectName("SecondaryBtn")
-        btn_dn.setCursor(Qt.PointingHandCursor)
-        btn_dn.clicked.connect(lambda: self._move_selected_step(1))
-        tb.addWidget(btn_dn)
+        for text, obj, slot in [
+            ("＋ 新增步骤", "SecondaryBtn", self._add_step),
+            ("✎ 编辑", "AccentBtn", self._edit_selected_step),
+            ("删除", "SecondaryBtn", self._delete_selected_step),
+            ("↑", "SecondaryBtn", lambda: self._move_selected_step(-1)),
+            ("↓", "SecondaryBtn", lambda: self._move_selected_step(1)),
+        ]:
+            b = QPushButton(text)
+            b.setObjectName(obj)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            tb.addWidget(b)
 
         tb.addStretch(1)
 
-        btn_ai = QPushButton("📋 复制 AI 编辑提示词")
-        btn_ai.setObjectName("AccentBtn")
-        btn_ai.setCursor(Qt.PointingHandCursor)
-        btn_ai.clicked.connect(self._copy_ai_prompt)
-        tb.addWidget(btn_ai)
+        btn_save = QPushButton("💾 保存配置")
+        btn_save.setObjectName("PrimaryBtn")
+        btn_save.setCursor(Qt.PointingHandCursor)
+        btn_save.clicked.connect(self._save_config)
+        tb.addWidget(btn_save)
 
-        self.btn_save_cfg = QPushButton("💾 保存配置")
-        self.btn_save_cfg.setObjectName("PrimaryBtn")
-        self.btn_save_cfg.setCursor(Qt.PointingHandCursor)
-        self.btn_save_cfg.clicked.connect(self._save_config)
-        tb.addWidget(self.btn_save_cfg)
-
-        btn_export = QPushButton("另存为分享")
-        btn_export.setObjectName("SecondaryBtn")
-        btn_export.setCursor(Qt.PointingHandCursor)
-        btn_export.clicked.connect(self._export_config)
-        tb.addWidget(btn_export)
+        btn_exp = QPushButton("另存分享")
+        btn_exp.setObjectName("SecondaryBtn")
+        btn_exp.setCursor(Qt.PointingHandCursor)
+        btn_exp.clicked.connect(self._export_config)
+        tb.addWidget(btn_exp)
 
         layout.addWidget(tb_card)
 
-        hint = QLabel("双击任意一行即可像游戏内一样可视化编辑套装与主副词条；外圈/内圈列直接显示数量与名称（过长自动省略）")
+        hint = QLabel("双击任意行可视化编辑套装、主副词条与游戏内保存方案名；外圈/内圈直接展示数量与名称")
         hint.setObjectName("Muted")
         layout.addWidget(hint)
 
         self.table = QTableWidget()
-        self.table.setColumnCount(5)
-        self.table.setHorizontalHeaderLabels(["步骤", "涉及部位", "外圈套装（隧洞遗器）", "内圈套装（位面饰品）", "副词条要求"])
+        self.table.setColumnCount(6)
+        self.table.setHorizontalHeaderLabels(["步", "方案名", "涉及部位", "外圈套装（隧洞遗器）", "内圈套装（位面饰品）", "副词条"])
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -1074,17 +1197,19 @@ class RelicCleanerWindow(QMainWindow):
         self.table.setTextElideMode(Qt.ElideRight)
         self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(34)
+        self.table.verticalHeader().setDefaultSectionSize(32)
 
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.Fixed)
         hh.setSectionResizeMode(1, QHeaderView.Interactive)
-        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.Interactive)
         hh.setSectionResizeMode(3, QHeaderView.Stretch)
-        hh.setSectionResizeMode(4, QHeaderView.Interactive)
-        self.table.setColumnWidth(0, 52)
-        self.table.setColumnWidth(1, 165)
-        self.table.setColumnWidth(4, 175)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
+        hh.setSectionResizeMode(5, QHeaderView.Interactive)
+        self.table.setColumnWidth(0, 38)
+        self.table.setColumnWidth(1, 68)
+        self.table.setColumnWidth(2, 130)
+        self.table.setColumnWidth(5, 145)
 
         self.table.itemSelectionChanged.connect(self._on_table_select)
         self.table.cellDoubleClicked.connect(lambda _r, _c: self._edit_selected_step())
@@ -1092,8 +1217,8 @@ class RelicCleanerWindow(QMainWindow):
 
         self.txt_detail = QTextEdit()
         self.txt_detail.setReadOnly(True)
-        self.txt_detail.setFixedHeight(130)
-        self.txt_detail.setPlaceholderText("点击上方任意一步查看完整套装名单与各部位主词条；双击即可快速编辑…")
+        self.txt_detail.setFixedHeight(110)
+        self.txt_detail.setPlaceholderText("点击任意一步查看完整套装与主副词条；双击直接编辑…")
         layout.addWidget(self.txt_detail)
 
         return page
@@ -1102,9 +1227,9 @@ class RelicCleanerWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
-        head = QLabel("独立可选工具（按需单独执行，点击后自动切回星铁窗口）")
+        head = QLabel("独立可选工具（按需单独执行，点击后自动切回星铁前台）")
         head.setObjectName("SectionTitle")
         layout.addWidget(head)
 
@@ -1112,11 +1237,11 @@ class RelicCleanerWindow(QMainWindow):
         t1 = QFrame()
         t1.setObjectName("Card")
         l1 = QHBoxLayout(t1)
-        l1.setContentsMargins(16, 14, 16, 14)
+        l1.setContentsMargins(14, 12, 14, 12)
         v1 = QVBoxLayout()
         lbl1 = QLabel("🔓  全部解除锁定（仅限 0 级遗器）")
         lbl1.setObjectName("CardTitle")
-        desc1 = QLabel("前置条件：游戏需停留在【遗器分解】页面（关闭右上角「包含已强化遗器」）且已打开筛选面板。\n自动切到「状态 → 已锁定」并分批（500 件/轮）执行批量解锁，绝不触碰已强化成品。")
+        desc1 = QLabel("游戏需停留在【遗器分解】页面（关闭「包含已强化遗器」）且已打开筛选面板；自动分批解锁 0 级遗器，不碰强化成品。")
         desc1.setObjectName("Muted")
         desc1.setWordWrap(True)
         v1.addWidget(lbl1)
@@ -1129,31 +1254,27 @@ class RelicCleanerWindow(QMainWindow):
         l1.addWidget(self.btn_tool_unlock)
         layout.addWidget(t1)
 
-        # Tool 2: Apply saved presets 01..30
+        # Tool 2: Apply saved presets
         t2 = QFrame()
         t2.setObjectName("Card")
         l2 = QHBoxLayout(t2)
-        l2.setContentsMargins(16, 14, 16, 14)
+        l2.setContentsMargins(14, 12, 14, 12)
         v2 = QVBoxLayout()
         lbl2 = QLabel("⚡  一键轮询已存方案并锁定（极速复筛）")
         lbl2.setObjectName("CardTitle")
-        desc2 = QLabel("前置条件：之前已在游戏内保存过序号方案（01~30），停留在背包遗器/分解页并打开筛选面板。\n无需重新勾选 205 次套装，直接按序号打开「筛选方案」逐个应用并高速锁定。")
+        desc2 = QLabel("自动按当前选中方案的每步「方案名」依次打开游戏内「筛选方案」应用并高速锁定，1 分钟内完成复筛。")
         desc2.setObjectName("Muted")
         desc2.setWordWrap(True)
         v2.addWidget(lbl2)
         v2.addWidget(desc2)
 
         r_p = QHBoxLayout()
-        r_p.addWidget(QLabel("方案序号："))
-        self.spn_preset_start = QSpinBox()
-        self.spn_preset_start.setRange(1, 99)
-        self.spn_preset_start.setValue(1)
-        r_p.addWidget(self.spn_preset_start)
-        r_p.addWidget(QLabel("至"))
-        self.spn_preset_end = QSpinBox()
-        self.spn_preset_end.setRange(1, 99)
-        self.spn_preset_end.setValue(30)
-        r_p.addWidget(self.spn_preset_end)
+        r_p.addWidget(QLabel("步骤范围："))
+        self.stp_preset_start = NumberStepper(1, 99, 1)
+        r_p.addWidget(self.stp_preset_start)
+        r_p.addWidget(QLabel("~"))
+        self.stp_preset_end = NumberStepper(1, 99, 30)
+        r_p.addWidget(self.stp_preset_end)
         r_p.addStretch(1)
         v2.addLayout(r_p)
 
@@ -1169,11 +1290,11 @@ class RelicCleanerWindow(QMainWindow):
         t3 = QFrame()
         t3.setObjectName("DangerCard")
         l3 = QHBoxLayout(t3)
-        l3.setContentsMargins(16, 14, 16, 14)
+        l3.setContentsMargins(14, 12, 14, 12)
         v3 = QVBoxLayout()
         lbl3 = QLabel("🗑  自动分解未锁定 0 级遗器（不可逆，带二次确认）")
-        lbl3.setStyleSheet("color: #C93636; font-size: 14px; font-weight: 700;")
-        desc3 = QLabel("前置条件：请先跑完 30 步锁定！游戏停留在【遗器分解】主界面（关闭右侧筛选抽屉、关闭「包含已强化遗器」）。\n自动循环点击「快速选择 → 分解 → 确认」直到未锁定 0 级遗器清空。")
+        lbl3.setStyleSheet("color: #C93636; font-size: 13px; font-weight: 700;")
+        desc3 = QLabel("请先锁完再拆！停留在【遗器分解】主界面（关闭右侧筛选抽屉、关闭「包含已强化遗器」），自动循环快速选择并分解。")
         desc3.setObjectName("Muted")
         desc3.setWordWrap(True)
         v3.addWidget(lbl3)
@@ -1205,7 +1326,95 @@ class RelicCleanerWindow(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
-    # ---- Config Loading, Editing & Saving ----
+    # ---- Plan-level Management (New / Duplicate / Rename / Delete) ----
+    def _refresh_plan_combo(self, select_key: Optional[str] = None) -> None:
+        self.plan_keys = list(self.plans_data["plans"].keys())
+        self.cmb_plan.blockSignals(True)
+        self.cmb_plan.clear()
+        for k in self.plan_keys:
+            self.cmb_plan.addItem(self.plans_data["plans"][k].get("name", k))
+        self.cmb_plan.blockSignals(False)
+        if select_key and select_key in self.plan_keys:
+            self.cmb_plan.setCurrentIndex(self.plan_keys.index(select_key))
+        elif self.plan_keys:
+            self.cmb_plan.setCurrentIndex(0)
+        self._on_plan_changed()
+
+    def _new_plan(self) -> None:
+        name, ok = QInputDialog.getText(self, "新建筛选方案", "请输入新方案名称：", text="我的自定义方案")
+        if not ok or not name.strip():
+            return
+        key = f"custom_{uuid.uuid4().hex[:6]}"
+        self.plans_data["plans"][key] = {
+            "name": name.strip(),
+            "steps": [
+                {
+                    "step": 1,
+                    "preset_name": "01",
+                    "parts": ["头部", "手部"],
+                    "cavern_sets": [],
+                    "planar_sets": [],
+                    "main_stats": {"头部": ["生命值"], "手部": ["攻击力"]},
+                    "sub_stats": ["暴击伤害", "暴击率"],
+                    "sub_min_count": 2,
+                }
+            ],
+        }
+        self.dirty = True
+        self._refresh_plan_combo(select_key=key)
+        self._update_config_label()
+        self._switch_page(1)
+
+    def _duplicate_plan(self) -> None:
+        idx = self.cmb_plan.currentIndex()
+        if idx < 0 or idx >= len(self.plan_keys):
+            return
+        src_key = self.plan_keys[idx]
+        src_plan = self.plans_data["plans"][src_key]
+        default_name = f"{src_plan.get('name', src_key)}（副本）"
+        name, ok = QInputDialog.getText(self, "复制方案", "请输入复制后的新方案名称：", text=default_name)
+        if not ok or not name.strip():
+            return
+        new_key = f"copy_{uuid.uuid4().hex[:6]}"
+        copied = copy.deepcopy(src_plan)
+        copied["name"] = name.strip()
+        self.plans_data["plans"][new_key] = copied
+        self.dirty = True
+        self._refresh_plan_combo(select_key=new_key)
+        self._update_config_label()
+
+    def _rename_plan(self) -> None:
+        idx = self.cmb_plan.currentIndex()
+        if idx < 0 or idx >= len(self.plan_keys):
+            return
+        key = self.plan_keys[idx]
+        old_name = self.plans_data["plans"][key].get("name", key)
+        name, ok = QInputDialog.getText(self, "重命名方案", "请输入新的方案名称：", text=old_name)
+        if not ok or not name.strip():
+            return
+        self.plans_data["plans"][key]["name"] = name.strip()
+        self.dirty = True
+        self._refresh_plan_combo(select_key=key)
+        self._update_config_label()
+
+    def _delete_plan(self) -> None:
+        if len(self.plan_keys) <= 1:
+            QMessageBox.warning(self, "无法删除", "至少需要保留一套筛选方案。")
+            return
+        idx = self.cmb_plan.currentIndex()
+        if idx < 0 or idx >= len(self.plan_keys):
+            return
+        key = self.plan_keys[idx]
+        name = self.plans_data["plans"][key].get("name", key)
+        ans = QMessageBox.question(self, "删除方案", f"确定删除方案「{name}」吗？", QMessageBox.Yes | QMessageBox.No)
+        if ans != QMessageBox.Yes:
+            return
+        del self.plans_data["plans"][key]
+        self.dirty = True
+        self._refresh_plan_combo()
+        self._update_config_label()
+
+    # ---- Config Loading, Step Editing & Saving ----
     def _load_config(self, path: Path) -> None:
         try:
             data = load_plans_file(path)
@@ -1215,21 +1424,13 @@ class RelicCleanerWindow(QMainWindow):
         self.plans_path = path
         self.plans_data = data
         self.dirty = False
-        self.plan_keys = list(data["plans"].keys())
-        self.cmb_plan.blockSignals(True)
-        self.cmb_plan.clear()
-        for k in self.plan_keys:
-            self.cmb_plan.addItem(data["plans"][k].get("name", k))
-        self.cmb_plan.blockSignals(False)
-        if self.plan_keys:
-            self.cmb_plan.setCurrentIndex(0)
-            self._on_plan_changed()
+        self._refresh_plan_combo()
         self._update_config_label()
 
     def _update_config_label(self) -> None:
         src = self.plans_data.get("source", self.plans_path.name)
         mark = "  [有未保存修改]" if self.dirty else ""
-        self.lbl_config_info.setText(f"配置文件：{self.plans_path}   |   来源：{src}{mark}")
+        self.lbl_config_info.setText(f"配置：{self.plans_path.name}  |  {src}{mark}")
 
     def _on_plan_changed(self) -> None:
         idx = self.cmb_plan.currentIndex()
@@ -1238,20 +1439,33 @@ class RelicCleanerWindow(QMainWindow):
         key = self.plan_keys[idx]
         self.current_steps = self.plans_data["plans"][key]["steps"]
         self._renumber_steps()
-        self.spn_start.setValue(1)
-        self.spn_end.setValue(max(1, len(self.current_steps)))
-        self.spn_preset_end.setValue(max(1, len(self.current_steps)))
+        n = max(1, len(self.current_steps))
+        self.stp_start.setRange(1, n)
+        self.stp_end.setRange(1, n)
+        self.stp_start.setValue(1)
+        self.stp_end.setValue(n)
+        self.stp_preset_start.setRange(1, n)
+        self.stp_preset_end.setRange(1, n)
+        self.stp_preset_start.setValue(1)
+        self.stp_preset_end.setValue(n)
         self._populate_preview_table()
 
     def _renumber_steps(self) -> None:
         for i, s in enumerate(self.current_steps, 1):
             s["step"] = i
+            if "preset_name" not in s:
+                s["preset_name"] = f"{i:02d}"
 
     def _populate_preview_table(self) -> None:
         self.table.setRowCount(len(self.current_steps))
         for r, s in enumerate(self.current_steps):
             step_item = QTableWidgetItem(str(s["step"]))
             step_item.setTextAlignment(Qt.AlignCenter)
+
+            pname = str(s.get("preset_name") or f"{s['step']:02d}")
+            pname_item = QTableWidgetItem(pname)
+            pname_item.setTextAlignment(Qt.AlignCenter)
+            pname_item.setToolTip(f"游戏内保存方案名：{pname}")
 
             parts_str = "/".join(s["parts"])
             parts_item = QTableWidgetItem(parts_str)
@@ -1265,34 +1479,38 @@ class RelicCleanerWindow(QMainWindow):
             pla_item = QTableWidgetItem(pla_str)
             pla_item.setToolTip("、".join(s["planar_sets"]) if s["planar_sets"] else "无")
 
-            sub_str = f"{'、'.join(s['sub_stats'])} (≥{s['sub_min_count']})" if s["sub_stats"] else "不设副词条"
+            sub_str = f"{'、'.join(s['sub_stats'])} (≥{s['sub_min_count']})" if s["sub_stats"] else "不设"
             sub_item = QTableWidgetItem(sub_str)
             sub_item.setToolTip(sub_str)
 
             self.table.setItem(r, 0, step_item)
-            self.table.setItem(r, 1, parts_item)
-            self.table.setItem(r, 2, cav_item)
-            self.table.setItem(r, 3, pla_item)
-            self.table.setItem(r, 4, sub_item)
+            self.table.setItem(r, 1, pname_item)
+            self.table.setItem(r, 2, parts_item)
+            self.table.setItem(r, 3, cav_item)
+            self.table.setItem(r, 4, pla_item)
+            self.table.setItem(r, 5, sub_item)
 
     def _on_table_select(self) -> None:
         row = self.table.currentRow()
         if row < 0 or row >= len(self.current_steps):
             return
         s = self.current_steps[row]
+        pname = str(s.get("preset_name") or f"{s['step']:02d}")
         sub_text = f"{'、'.join(s['sub_stats'])}（至少 {s['sub_min_count']} 条）" if s["sub_stats"] else "不设副词条"
         lines = [
-            f"【第 {s['step']} 步】  涉及部位：{' / '.join(s['parts'])}",
-            f"外圈套装（{len(s['cavern_sets'])}）：{'、'.join(s['cavern_sets']) or '无'}",
-            f"内圈套装（{len(s['planar_sets'])}）：{'、'.join(s['planar_sets']) or '无'}",
+            f"【第 {s['step']} 步 · 方案名：{pname}】  部位：{' / '.join(s['parts'])}",
+            f"外圈（{len(s['cavern_sets'])}）：{'、'.join(s['cavern_sets']) or '无'}",
+            f"内圈（{len(s['planar_sets'])}）：{'、'.join(s['planar_sets']) or '无'}",
             "主词条：" + " ｜ ".join(f"{k}·{'/'.join(v)}" for k, v in s["main_stats"].items()),
             f"副词条：{sub_text}",
         ]
         self.txt_detail.setPlainText("\n".join(lines))
 
     def _add_step(self) -> None:
+        nxt = len(self.current_steps) + 1
         new_step = {
-            "step": len(self.current_steps) + 1,
+            "step": nxt,
+            "preset_name": f"{nxt:02d}",
             "parts": ["头部", "手部"],
             "cavern_sets": [],
             "planar_sets": [],
@@ -1305,15 +1523,14 @@ class RelicCleanerWindow(QMainWindow):
             self.current_steps.append(dlg.step_data)
             self._renumber_steps()
             self.dirty = True
-            self._populate_preview_table()
-            self.spn_end.setValue(len(self.current_steps))
+            self._on_plan_changed()
             self.table.selectRow(len(self.current_steps) - 1)
             self._update_config_label()
 
     def _edit_selected_step(self) -> None:
         row = self.table.currentRow()
         if row < 0 or row >= len(self.current_steps):
-            QMessageBox.information(self, "提示", "请先在列表中点击选中要编辑的步骤。")
+            QMessageBox.information(self, "提示", "请先选中要编辑的步骤。")
             return
         dlg = StepEditorDialog(self.current_steps[row], self)
         if dlg.exec_() == QDialog.Accepted:
@@ -1335,8 +1552,7 @@ class RelicCleanerWindow(QMainWindow):
         del self.current_steps[row]
         self._renumber_steps()
         self.dirty = True
-        self._populate_preview_table()
-        self.spn_end.setValue(max(1, len(self.current_steps)))
+        self._on_plan_changed()
         self._update_config_label()
 
     def _move_selected_step(self, delta: int) -> None:
@@ -1351,14 +1567,16 @@ class RelicCleanerWindow(QMainWindow):
         self.table.selectRow(target)
         self._update_config_label()
 
-    def _save_config(self) -> None:
+    def _save_config(self) -> bool:
         try:
             self.plans_path.write_text(json.dumps(self.plans_data, ensure_ascii=False, indent=2), encoding="utf-8")
             self.dirty = False
             self._update_config_label()
             QMessageBox.information(self, "保存成功", f"配置已保存到：\n{self.plans_path}")
+            return True
         except Exception as e:
             QMessageBox.critical(self, "保存失败", str(e))
+            return False
 
     def _export_config(self) -> None:
         p, _ = QFileDialog.getSaveFileName(
@@ -1381,7 +1599,7 @@ class RelicCleanerWindow(QMainWindow):
         QMessageBox.information(
             self,
             "已复制到剪贴板",
-            "已复制完整的 AI Agent 编辑提示词（包含 JSON 结构规范、全部 60 套遗器标准名与主副词条字典）。\n\n直接粘贴给任意 AI 工具，补上你的筛选想法即可让它帮你修改或生成 plans.json！",
+            "已复制完整的 AI 编辑提示词（包含 JSON 规范、preset_name 命名字段、全部 60+ 套装标准名与主副词条字典）。\n\n直接发给任意 AI Agent 即可帮你修改或生成 plans.json！",
         )
 
     def _import_json(self) -> None:
@@ -1403,10 +1621,10 @@ class RelicCleanerWindow(QMainWindow):
         found = find_hsr_window()
         if found:
             _, rect = found
-            self.lbl_game_badge.setText(f"星铁已运行 ({rect[2]}×{rect[3]})")
+            self.lbl_game_badge.setText(f"星铁 {rect[2]}×{rect[3]} ✓")
             self.lbl_game_badge.setObjectName("BadgeOk")
         else:
-            self.lbl_game_badge.setText("未检测到星铁窗口")
+            self.lbl_game_badge.setText("未检测到星铁")
             self.lbl_game_badge.setObjectName("BadgeWarn")
         self.lbl_game_badge.style().unpolish(self.lbl_game_badge)
         self.lbl_game_badge.style().polish(self.lbl_game_badge)
@@ -1451,13 +1669,13 @@ class RelicCleanerWindow(QMainWindow):
         self._switch_page(0)
         self._set_running_state(True)
         self.pbar.setValue(0)
-        self.sig_status.emit(f"正在切回星铁前台并启动：{task_name}...")
+        self.sig_status.emit(f"正在切回星铁前台：{task_name}...")
 
         self.stopper = StopController(on_stop=lambda: self.sig_log.emit("[急停] 收到 Esc / F12，正在停止..."))
 
         def worker():
             try:
-                self.sig_log.emit(f"\n>>> 启动任务：{task_name}（正在自动将《崩坏：星穹铁道》切至前台…）")
+                self.sig_log.emit(f"\n>>> 启动任务：{task_name}（正在自动切回《崩坏：星穹铁道》前台…）")
                 ok = focus_hsr_window(hwnd)
                 if not ok:
                     self.sig_log.emit("自动切窗未生效，请 2 秒内手动切到游戏窗口…")
@@ -1500,11 +1718,9 @@ class RelicCleanerWindow(QMainWindow):
             self.stopper.trigger()
 
     def _start_main_filter(self) -> None:
-        s_start = self.spn_start.value()
-        s_end = self.spn_end.value()
+        s_start = self.stp_start.value()
+        s_end = self.stp_end.value()
         selected = [s for s in self.current_steps if s_start <= s["step"] <= s_end]
-        if self.chk_ellen.isChecked():
-            selected.extend(self.plans_data.get("optional_ellen", []))
         if not selected:
             QMessageBox.warning(self, "无可执行步骤", "请检查起止步骤范围。")
             return
@@ -1516,7 +1732,7 @@ class RelicCleanerWindow(QMainWindow):
         def run(auto: HSRAutomator):
             total = len(selected)
             for i, step in enumerate(selected, 1):
-                idx = step.get("step", step.get("name", i))
+                idx = step.get("step", i)
                 self.sig_status.emit(f"批量筛选中：第 {idx} 步 ({i}/{total})")
                 auto.run_step(step, only_5star=only_5star, auto_lock=auto_lock, save_preset=save_preset)
                 self.sig_progress.emit(int(i / total * 100))
@@ -1540,14 +1756,16 @@ class RelicCleanerWindow(QMainWindow):
         )
 
     def _start_apply_presets(self) -> None:
-        p1 = self.spn_preset_start.value()
-        p2 = self.spn_preset_end.value()
-        if p1 > p2:
-            QMessageBox.warning(self, "范围无效", "起始序号不能大于结束序号。")
+        p1 = self.stp_preset_start.value()
+        p2 = self.stp_preset_end.value()
+        selected = [s for s in self.current_steps if p1 <= s["step"] <= p2]
+        if not selected:
+            QMessageBox.warning(self, "范围无效", "请检查起止步骤范围。")
             return
+        names = [str(s.get("preset_name") or f"{s['step']:02d}") for s in selected]
         self._launch_worker(
-            f"轮询已存方案 ({p1:02d}~{p2:02d})",
-            lambda auto: auto.run_apply_saved_presets(p1, p2, progress_cb=lambda p: self.sig_progress.emit(int(p))),
+            f"轮询已存方案 ({names[0]}~{names[-1]})",
+            lambda auto: auto.run_apply_saved_presets(names, progress_cb=lambda p: self.sig_progress.emit(int(p))),
         )
 
     def _start_auto_salvage(self) -> None:
@@ -1566,6 +1784,19 @@ class RelicCleanerWindow(QMainWindow):
         )
 
     def closeEvent(self, event) -> None:
+        if self.dirty:
+            ans = QMessageBox.question(
+                self,
+                "未保存的修改",
+                "当前筛选方案有未保存的修改，是否在退出前保存？",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                QMessageBox.Yes,
+            )
+            if ans == QMessageBox.Cancel:
+                event.ignore()
+                return
+            if ans == QMessageBox.Yes:
+                self._save_config()
         if self.stopper:
             self.stopper.trigger()
             self.stopper.close()
@@ -1576,7 +1807,10 @@ def main() -> None:
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
-    app.setStyleSheet(QSS)
+    ico_path = get_bundled_resource("assets/app.ico")
+    if ico_path.exists():
+        app.setWindowIcon(QIcon(str(ico_path)))
+    app.setStyleSheet(build_qss())
     app.setFont(QFont("Microsoft YaHei UI", 10))
     win = RelicCleanerWindow()
     win.show()

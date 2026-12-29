@@ -20,6 +20,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 import mss
 import numpy as np
 import win32api
+import win32clipboard
 import win32con
 import win32gui
 from PIL import Image
@@ -334,6 +335,38 @@ class HSRAutomator:
             self.stopper.check()
             self.send_key(ord(ch))
 
+    def paste_text(self, text: str) -> None:
+        """Pastes arbitrary Unicode/Chinese text via clipboard Ctrl+V, preserving previous clipboard."""
+        prev_clip = None
+        try:
+            win32clipboard.OpenClipboard()
+            if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                prev_clip = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(text, win32con.CF_UNICODETEXT)
+            win32clipboard.CloseClipboard()
+            self.send_key(ord("V"), ctrl=True)
+            time.sleep(0.08)
+        except Exception:
+            try:
+                win32clipboard.CloseClipboard()
+            except Exception:
+                pass
+            self.type_ascii(text)
+            return
+        finally:
+            if prev_clip is not None:
+                try:
+                    win32clipboard.OpenClipboard()
+                    win32clipboard.EmptyClipboard()
+                    win32clipboard.SetClipboardText(prev_clip, win32con.CF_UNICODETEXT)
+                    win32clipboard.CloseClipboard()
+                except Exception:
+                    try:
+                        win32clipboard.CloseClipboard()
+                    except Exception:
+                        pass
+
     def grab_crop(self, x1: float, y1: float, x2: float, y2: float) -> np.ndarray:
         self.ensure_foreground()
         left = int(self.x0 + x1 * self.w)
@@ -563,8 +596,8 @@ class HSRAutomator:
             self.click(ix, iy, wait=0.12)
             self.send_key(ord("A"), ctrl=True)
             self.send_key(win32con.VK_BACK)
-            self.type_ascii(preset_name)
-            self.sleep(0.12)
+            self.paste_text(preset_name)
+            self.sleep(0.14)
             self.click(confirm_pos[0], confirm_pos[1], wait=0.38)
         else:
             self.log("  [保存方案] 未见命名弹窗，继续锁定。")
@@ -619,8 +652,9 @@ class HSRAutomator:
         preset_prefix: str = "",
     ) -> None:
         idx = step.get("step", step.get("name", "?"))
-        preset_label = f"{preset_prefix}{idx:02d}" if isinstance(idx, int) else f"{preset_prefix}EX"
-        self.log(f"\n── 第 {idx} 步 ({'/'.join(step['parts'])}) ──")
+        custom_name = str(step.get("preset_name", "")).strip()
+        preset_label = custom_name if custom_name else (f"{preset_prefix}{idx:02d}" if isinstance(idx, int) else f"{preset_prefix}EX")
+        self.log(f"\n── 第 {idx} 步 [{preset_label}] ({'/'.join(step['parts'])}) ──")
 
         self.click(*UI["reset_btn"], wait=0.28)
         if only_5star:
@@ -755,13 +789,14 @@ class HSRAutomator:
     # ------------------------------------------------------------------
     def run_apply_saved_presets(
         self,
-        start: int,
-        end: int,
+        preset_names: List[str],
         progress_cb: Optional[Callable[[float], None]] = None,
     ) -> None:
-        targets = [f"{i:02d}" for i in range(start, end + 1)]
+        targets = [n.strip() for n in preset_names if n.strip()]
+        if not targets:
+            raise AbortError("没有可轮询的方案名称。")
         total = len(targets)
-        self.log(f"\n══ 开始执行：一键轮询已存方案 ({targets[0]}~{targets[-1]}) 并批量锁定 ══")
+        self.log(f"\n══ 开始执行：一键轮询已存方案 ({targets[0]} ~ {targets[-1]}，共 {total} 个) ══")
 
         for idx, name in enumerate(targets, 1):
             self.log(f"\n── 应用已存方案 [{name}] ({idx}/{total}) ──")

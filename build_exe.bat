@@ -1,10 +1,12 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-echo 正在打包 PyQt5 单文件无依赖 EXE（首次约需 1-2 分钟）...
+echo 正在打包 PyQt5 单文件无依赖 EXE（带图标 + 7套内置方案）...
 pyinstaller --noconfirm --clean --onefile --windowed --uac-admin ^
+  --icon "assets/app.ico" ^
   --name "星穹遗器助手_v4.8" ^
   --add-data "plans.json;." ^
+  --add-data "assets;assets" ^
   --collect-all rapidocr_onnxruntime ^
   --collect-all onnxruntime ^
   --exclude-module tkinter ^
