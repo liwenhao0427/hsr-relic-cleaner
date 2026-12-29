@@ -443,16 +443,37 @@ class HSRAutomator:
             self.scroll(drawer_x, drawer_y, ticks=-8, wait=0.20)
         raise AbortError(f"在右侧筛选栏未找到「{section_name} -> 点击选择」，请确认处于筛选面板。")
 
+    def is_modal_checkbox_checked(self, cx: float, cy: float) -> bool:
+        """Checks whether the HSR orange checkbox on this card row (left or right column) is checked."""
+        x1, x2 = (0.466, 0.492) if cx < 0.50 else (0.716, 0.742)
+        y1, y2 = max(0.0, cy - 0.013), min(1.0, cy + 0.013)
+        patch = self.grab_crop(x1, y1, x2, y2)
+        orange = ((patch[:, :, 0] > 195) & (patch[:, :, 1] > 110) & (patch[:, :, 2] < 95)).mean()
+        return float(orange) > 0.15
+
+    def click_and_verify_checked(self, cx: float, cy: float, label: str) -> bool:
+        """Ensures a modal checkbox is checked (orange); never unchecks an already-checked item."""
+        if self.is_modal_checkbox_checked(cx, cy):
+            return True
+        self.click(cx, cy, wait=0.14)
+        if self.is_modal_checkbox_checked(cx, cy):
+            return True
+        # Wait briefly and check once more in case of animation delay
+        self.sleep(0.12)
+        if self.is_modal_checkbox_checked(cx, cy):
+            return True
+        self.log(f"    [重试] {label} 点击后未变橙，将在下一帧重新识别勾选")
+        return False
+
     def select_sets_in_tab(self, tab_key: str, target_sets: List[str]) -> List[str]:
         if not target_sets:
             return []
-        self.click(*UI[tab_key], wait=0.24)
+        self.click(*UI[tab_key], wait=0.30)
         remaining = set(target_sets)
-        self.scroll(*UI["scroll_center"], ticks=30, wait=0.18, fast=True)
 
         prev_img: Optional[np.ndarray] = None
         stagnant = 0
-        for _ in range(24):
+        for _ in range(26):
             if not remaining:
                 break
             crop = self.grab_crop(0.24, 0.37, 0.76, 0.65)
@@ -473,15 +494,15 @@ class HSRAutomator:
                     continue
                 matched = match_set_name(txt, remaining)
                 if matched:
-                    self.log(f"    [套装] {matched}")
-                    self.click(cx, cy, wait=0.11)
-                    remaining.remove(matched)
+                    if self.click_and_verify_checked(cx, cy, matched):
+                        self.log(f"    [套装] {matched} ✓")
+                        remaining.remove(matched)
                     if not remaining:
                         break
 
             if not remaining or stagnant >= 2:
                 break
-            self.scroll(*UI["scroll_center"], ticks=-4, wait=0.20)
+            self.scroll(*UI["scroll_center"], ticks=-4, wait=0.28)
 
         return sorted(remaining)
 
@@ -491,16 +512,17 @@ class HSRAutomator:
             targets = main_stats.get(part)
             if not targets:
                 continue
-            self.click(*PART_TABS[part], wait=0.20)
+            # Each part tab opens cleanly at the top — do NOT fast-scroll up (avoids Unity elastic bounce!)
+            self.click(*PART_TABS[part], wait=0.28)
             remaining = set(targets)
-            self.scroll(*UI["scroll_center"], ticks=12, wait=0.15, fast=True)
             prev_img: Optional[np.ndarray] = None
             stagnant = 0
 
             for _ in range(8):
                 if not remaining:
                     break
-                crop = self.grab_crop(0.24, 0.42, 0.76, 0.68)
+                # Wide y-range (0.38..0.69) covers Row 1 (y~0.415) through Row 5 (y~0.655) with zero clipping!
+                crop = self.grab_crop(0.24, 0.38, 0.76, 0.69)
                 at_bottom = False
                 if prev_img is not None:
                     diff = float(np.abs(crop.astype(np.float32) - prev_img.astype(np.float32)).mean())
@@ -511,22 +533,22 @@ class HSRAutomator:
                         stagnant = 0
                 prev_img = crop
 
-                items = self.ocr_region(0.24, 0.42, 0.76, 0.68)
-                y_max = 0.665 if at_bottom else 0.645
+                items = self.ocr_region(0.24, 0.38, 0.76, 0.69)
+                y_max = 0.675 if at_bottom else 0.665
                 for cx, cy, txt in items:
-                    if not (0.430 <= cy <= y_max):
+                    if not (0.395 <= cy <= y_max):
                         continue
                     matched = match_stat_name(txt, remaining, MAIN_STAT_ALIASES)
                     if matched:
-                        self.log(f"    [主属性·{part}] {matched}")
-                        self.click(cx, cy, wait=0.11)
-                        remaining.remove(matched)
+                        if self.click_and_verify_checked(cx, cy, f"{part}·{matched}"):
+                            self.log(f"    [主属性·{part}] {matched} ✓")
+                            remaining.remove(matched)
                         if not remaining:
                             break
 
                 if not remaining or stagnant >= 2:
                     break
-                self.scroll(*UI["scroll_center"], ticks=-4, wait=0.18)
+                self.scroll(*UI["scroll_center"], ticks=-4, wait=0.30)
 
             for m in sorted(remaining):
                 missing.append(f"{part}·{m}")
@@ -537,7 +559,7 @@ class HSRAutomator:
     def select_sub_stats(self, sub_stats: List[str], min_count: int) -> List[str]:
         if not sub_stats:
             return []
-        self.click(*UI["sub_include"], wait=0.12)
+        self.click(*UI["sub_include"], wait=0.14)
 
         num_items = self.ocr_region(0.560, 0.335, 0.600, 0.380)
         cur_num = 1
@@ -547,14 +569,13 @@ class HSRAutomator:
                 break
         if min_count > cur_num:
             for _ in range(min_count - cur_num):
-                self.click(*UI["sub_plus"], wait=0.11)
+                self.click(*UI["sub_plus"], wait=0.12)
         elif min_count < cur_num:
             for _ in range(cur_num - min_count):
-                self.click(*UI["sub_minus"], wait=0.11)
+                self.click(*UI["sub_minus"], wait=0.12)
         self.log(f"    [副属性] 有效词条数: {min_count}")
 
         remaining = set(sub_stats)
-        self.scroll(*UI["scroll_center"], ticks=12, wait=0.16, fast=True)
         for pass_idx in range(3):
             if not remaining:
                 break
@@ -564,13 +585,13 @@ class HSRAutomator:
                     continue
                 matched = match_stat_name(txt, remaining, SUB_STAT_ALIASES)
                 if matched:
-                    self.log(f"    [副属性] {matched}")
-                    self.click(cx, cy, wait=0.11)
-                    remaining.remove(matched)
+                    if self.click_and_verify_checked(cx, cy, matched):
+                        self.log(f"    [副属性] {matched} ✓")
+                        remaining.remove(matched)
                     if not remaining:
                         break
             if remaining and pass_idx < 2:
-                self.scroll(*UI["scroll_center"], ticks=-6, wait=0.18)
+                self.scroll(*UI["scroll_center"], ticks=-5, wait=0.28)
 
         self.click(*UI["modal_confirm"], wait=0.38)
         return sorted(remaining)
