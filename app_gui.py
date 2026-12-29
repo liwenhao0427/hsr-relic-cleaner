@@ -851,6 +851,91 @@ class StepEditorDialog(QDialog):
         self.accept()
 
 
+class FloatingHUD(QWidget):
+    """Click-through semi-transparent HUD overlay displayed at top-center of the game window."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.FramelessWindowHint
+            | Qt.WindowStaysOnTopHint
+            | Qt.Tool
+            | Qt.WindowTransparentForInput,
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFixedSize(440, 74)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        card = QFrame()
+        card.setStyleSheet(
+            """
+            QFrame {
+                background-color: rgba(16, 23, 38, 212);
+                border: 1px solid rgba(92, 148, 255, 165);
+                border-radius: 12px;
+            }
+            """
+        )
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 8, 14, 8)
+        lay.setSpacing(5)
+
+        top = QHBoxLayout()
+        self.lbl_title = QLabel("✦ 准备中...")
+        self.lbl_title.setStyleSheet("color: #F4F7FD; font-size: 12.5px; font-weight: 700; border: none; background: transparent;")
+        top.addWidget(self.lbl_title, 1)
+
+        badge = QLabel("Esc / F12 急停")
+        badge.setStyleSheet(
+            "color: #FFD166; font-size: 11px; font-weight: 700; "
+            "background: rgba(255, 209, 102, 35); border: 1px solid rgba(255, 209, 102, 100); "
+            "border-radius: 6px; padding: 1px 6px;"
+        )
+        top.addWidget(badge)
+        lay.addLayout(top)
+
+        self.pbar = QProgressBar()
+        self.pbar.setRange(0, 100)
+        self.pbar.setValue(0)
+        self.pbar.setTextVisible(False)
+        self.pbar.setFixedHeight(5)
+        self.pbar.setStyleSheet(
+            """
+            QProgressBar { background: rgba(255, 255, 255, 35); border: none; border-radius: 2px; }
+            QProgressBar::chunk { background: #5C9BFF; border-radius: 2px; }
+            """
+        )
+        lay.addWidget(self.pbar)
+
+        self.lbl_detail = QLabel("等待开始...")
+        self.lbl_detail.setStyleSheet("color: #B9C8E6; font-size: 11px; border: none; background: transparent;")
+        lay.addWidget(self.lbl_detail)
+
+        outer.addWidget(card)
+
+    def show_over(self, rect: tuple) -> None:
+        x0, y0, w, _h = rect
+        # Position at top-center (safe OCR-free strip y=8..82)
+        hx = x0 + max(10, (w - self.width()) // 2)
+        hy = y0 + 8
+        self.move(hx, hy)
+        self.pbar.setValue(0)
+        self.show()
+
+    def set_status(self, text: str) -> None:
+        self.lbl_title.setText(f"✦ {text}")
+
+    def set_detail(self, text: str) -> None:
+        line = text.strip().splitlines()[-1] if text.strip() else ""
+        if len(line) > 46:
+            line = line[:45] + "…"
+        if line:
+            self.lbl_detail.setText(line)
+
+
 class RelicCleanerWindow(QMainWindow):
     sig_log = pyqtSignal(str)
     sig_progress = pyqtSignal(int)
@@ -877,6 +962,7 @@ class RelicCleanerWindow(QMainWindow):
         self.is_running = False
         self.stopper: Optional[StopController] = None
         self.worker_thread: Optional[threading.Thread] = None
+        self.hud = FloatingHUD()
 
         self._build_ui()
         self._connect_signals()
@@ -889,8 +975,11 @@ class RelicCleanerWindow(QMainWindow):
 
     def _connect_signals(self) -> None:
         self.sig_log.connect(self._append_log_ui)
+        self.sig_log.connect(self.hud.set_detail)
         self.sig_progress.connect(self.pbar.setValue)
+        self.sig_progress.connect(self.hud.pbar.setValue)
         self.sig_status.connect(self.lbl_run_status.setText)
+        self.sig_status.connect(self.hud.set_status)
         self.sig_done.connect(self._on_worker_finished)
         self.sig_ask_confirm.connect(self._handle_confirm_dialog)
 
@@ -1137,7 +1226,7 @@ class RelicCleanerWindow(QMainWindow):
 
         self.txt_log = QTextEdit()
         self.txt_log.setReadOnly(True)
-        self.txt_log.append("提示：游戏停在【背包 → 遗器 → 顶部「全部」页签 → 右侧筛选面板】后，点击「开始批量筛选并锁定」即可自动切回游戏执行。")
+        self.txt_log.append("统一基准：游戏只需停在【背包 → 遗器】页面（无需提前点开筛选或分解），点击任意功能都会自动切回游戏并展示顶部透明悬浮进度窗。")
         layout.addWidget(self.txt_log, 1)
 
         return page
@@ -1241,7 +1330,7 @@ class RelicCleanerWindow(QMainWindow):
         v1 = QVBoxLayout()
         lbl1 = QLabel("🔓  全部解除锁定（仅限 0 级遗器）")
         lbl1.setObjectName("CardTitle")
-        desc1 = QLabel("游戏需停留在【遗器分解】页面（关闭「包含已强化遗器」）且已打开筛选面板；自动分批解锁 0 级遗器，不碰强化成品。")
+        desc1 = QLabel("基准画面：【背包 → 遗器】页面。自动进入遗器分解 → 打开筛选 → 状态「已锁定」→ 切回属性页分批解锁全部 0 级遗器并返回，绝不碰强化成品。")
         desc1.setObjectName("Muted")
         desc1.setWordWrap(True)
         v1.addWidget(lbl1)
@@ -1262,7 +1351,7 @@ class RelicCleanerWindow(QMainWindow):
         v2 = QVBoxLayout()
         lbl2 = QLabel("⚡  一键轮询已存方案并锁定（极速复筛）")
         lbl2.setObjectName("CardTitle")
-        desc2 = QLabel("自动按当前选中方案的每步「方案名」依次打开游戏内「筛选方案」应用并高速锁定，1 分钟内完成复筛。")
+        desc2 = QLabel("基准画面：【背包 → 遗器】页面。自动打开筛选 → 依次在左侧「我的筛选方案」列表应用已存方案并高速滚底锁定。")
         desc2.setObjectName("Muted")
         desc2.setWordWrap(True)
         v2.addWidget(lbl2)
@@ -1294,7 +1383,7 @@ class RelicCleanerWindow(QMainWindow):
         v3 = QVBoxLayout()
         lbl3 = QLabel("🗑  自动分解未锁定 0 级遗器（不可逆，带二次确认）")
         lbl3.setStyleSheet("color: #C93636; font-size: 13px; font-weight: 700;")
-        desc3 = QLabel("请先锁完再拆！停留在【遗器分解】主界面（关闭右侧筛选抽屉、关闭「包含已强化遗器」），自动循环快速选择并分解。")
+        desc3 = QLabel("基准画面：【背包 → 遗器】页面。请先锁完再拆！自动进入遗器分解页面循环「快速选择 → 分解 → 确认」直到清空未锁定 0 级遗器。")
         desc3.setObjectName("Muted")
         desc3.setWordWrap(True)
         v3.addWidget(lbl3)
@@ -1669,6 +1758,9 @@ class RelicCleanerWindow(QMainWindow):
         self._switch_page(0)
         self._set_running_state(True)
         self.pbar.setValue(0)
+        self.hud.set_status(f"正在启动：{task_name}")
+        self.hud.set_detail("正在自动切回《崩坏：星穹铁道》前台…")
+        self.hud.show_over(rect)
         self.sig_status.emit(f"正在切回星铁前台：{task_name}...")
 
         self.stopper = StopController(on_stop=lambda: self.sig_log.emit("[急停] 收到 Esc / F12，正在停止..."))
@@ -1712,6 +1804,7 @@ class RelicCleanerWindow(QMainWindow):
 
     def _on_worker_finished(self) -> None:
         self._set_running_state(False)
+        self.hud.hide()
 
     def _stop_run(self) -> None:
         if self.stopper:
@@ -1730,6 +1823,7 @@ class RelicCleanerWindow(QMainWindow):
         auto_lock = not self.chk_semi.isChecked()
 
         def run(auto: HSRAutomator):
+            auto.ensure_bag_filter_open()
             total = len(selected)
             for i, step in enumerate(selected, 1):
                 idx = step.get("step", i)
@@ -1744,7 +1838,7 @@ class RelicCleanerWindow(QMainWindow):
         ans = QMessageBox.question(
             self,
             "确认执行：全部解除锁定（仅 0 级）",
-            "请确认游戏当前停在【遗器分解】页面，且右上角「包含已强化遗器」已关闭，右侧筛选面板已打开。\n\n继续将批量解锁所有 0 级已锁定遗器，是否开始？",
+            "请确认游戏停留在【背包 → 遗器】页面。\n\n脚本将自动进入「遗器分解」页面（仅处理 0 级遗器，不碰强化成品），把所有 0 级已锁定遗器全部解锁后返回背包页。是否开始？",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -1772,7 +1866,7 @@ class RelicCleanerWindow(QMainWindow):
         ans = QMessageBox.warning(
             self,
             "高危确认：自动分解未锁定 0 级遗器",
-            "分解操作不可撤销！请务必确认：\n\n1. 已跑完所有锁定步骤，需要保留的胚子都已上锁；\n2. 游戏当前停在【遗器分解】主界面（已关闭右侧筛选抽屉）；\n3. 右上角「包含已强化遗器」处于关闭状态。\n\n确认开始自动分解？",
+            "分解操作不可撤销！请务必确认：\n\n1. 已跑完所有锁定步骤，需要保留的胚子都已上锁；\n2. 游戏停留在【背包 → 遗器】页面（脚本会自动进入遗器分解页，不开启「包含已强化遗器」）。\n\n确认开始自动分解？",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -1800,6 +1894,7 @@ class RelicCleanerWindow(QMainWindow):
         if self.stopper:
             self.stopper.trigger()
             self.stopper.close()
+        self.hud.close()
         event.accept()
 
 

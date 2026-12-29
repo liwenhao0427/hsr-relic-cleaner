@@ -30,6 +30,18 @@ from rapidocr_onnxruntime import RapidOCR
 ctypes.windll.user32.SetProcessDPIAware()
 
 UI = {
+    # Backpack -> Relics baseline
+    "bag_filter_btn": (0.079, 0.917),
+    "bag_salvage_btn": (0.665, 0.917),
+    # Salvage page
+    "salvage_filter_btn": (0.283, 0.911),
+    "salvage_quick_sel": (0.687, 0.911),
+    "salvage_do_btn": (0.861, 0.912),
+    "page_close_x": (0.968, 0.062),
+    # Saved presets page (我的筛选方案)
+    "presets_left_scroll": (0.130, 0.500),
+    "presets_apply_btn": (0.888, 0.912),
+    # Right-hand filter drawer
     "set_entry": (0.850, 0.211),
     "rarity_5": (0.948, 0.328),
     "main_entry": (0.850, 0.440),
@@ -714,54 +726,99 @@ class HSRAutomator:
                 self.log(f"  ✓ 第 {idx} 步完成")
 
     # ------------------------------------------------------------------
-    # Optional Workflow 2: Unlock ALL 0-level relics (SAFE: salvage page only)
+    # Baseline navigation helpers (all tasks start from 背包 -> 遗器)
+    # ------------------------------------------------------------------
+    def is_filter_drawer_open(self) -> bool:
+        items = self.ocr_region(0.75, 0.87, 0.98, 0.96)
+        return any("筛选方案" in t or "保存" in t for _, _, t in items)
+
+    def ensure_bag_filter_open(self) -> None:
+        """From 背包 -> 遗器 baseline, opens the right-hand filter drawer if not already open."""
+        if self.is_filter_drawer_open():
+            return
+        self.log("  [界面导航] 打开筛选面板...")
+        self.click(*UI["bag_filter_btn"], wait=0.40)
+        if not self.is_filter_drawer_open():
+            raise AbortError("未能打开筛选面板，请确认当前停留在【背包 → 遗器】页面。")
+
+    def enter_salvage_page(self) -> None:
+        """From 背包 -> 遗器 baseline (or already in 遗器分解), ensures we are on 遗器分解."""
+        top_txt = " ".join(t for _, _, t in self.ocr_region(0.02, 0.02, 0.25, 0.14))
+        if "遗器分解" in top_txt or "分解" in top_txt:
+            return
+        self.log("  [界面导航] 从背包遗器页进入【遗器分解】...")
+        self.click(*UI["bag_salvage_btn"], wait=0.55)
+        top_txt = " ".join(t for _, _, t in self.ocr_region(0.02, 0.02, 0.25, 0.14))
+        if "分解" not in top_txt:
+            raise AbortError("未能进入【遗器分解】页面，请确认起始画面在【背包 → 遗器】页面。")
+
+    def return_to_bag_relics(self) -> None:
+        """Closes 遗器分解 back to 背包 -> 遗器 baseline."""
+        top_txt = " ".join(t for _, _, t in self.ocr_region(0.02, 0.02, 0.25, 0.14))
+        if "分解" in top_txt:
+            self.click(*UI["page_close_x"], wait=0.45)
+
+    # ------------------------------------------------------------------
+    # Optional Workflow 2: Unlock ALL 0-level relics (from 背包 -> 遗器)
     # ------------------------------------------------------------------
     def run_unlock_all_lv0(self, progress_cb: Optional[Callable[[float], None]] = None) -> None:
         self.log("\n══ 开始执行：全部解除锁定（仅限 0 级遗器） ══")
-        top_txt = " ".join(t for _, _, t in self.ocr_region(0.02, 0.02, 0.30, 0.14))
-        if "分解" not in top_txt:
-            raise AbortError("安全拦截：请先进入【遗器分解】页面（确保关闭右上角「包含已强化遗器」），再运行全部解锁！")
+        self.enter_salvage_page()
 
-        # Reset filter, switch to 状态 tab, select 已锁定
+        # Open filter drawer on salvage page if not already open
+        if not self.is_filter_drawer_open():
+            self.log("  [界面导航] 打开遗器分解筛选面板...")
+            self.click(*UI["salvage_filter_btn"], wait=0.40)
+
+        # Reset filter, switch to 状态 tab, select 已锁定, then switch BACK to 属性 tab!
         self.click(*UI["reset_btn"], wait=0.30)
         self.click(*UI["tab_status"], wait=0.25)
 
-        items = self.ocr_region(0.70, 0.13, 0.99, 0.70)
+        items = self.ocr_region(0.70, 0.13, 0.99, 0.65)
         locked_pos = None
         for cx, cy, txt in items:
             if txt == "已锁定":
                 locked_pos = (cx, cy)
                 break
         if locked_pos is None:
-            raise AbortError("在「状态」页签下未找到「已锁定」选项，请确认已打开右侧筛选面板。")
+            raise AbortError("在「状态」页签下未找到「已锁定」选项。")
         self.log("  [状态筛选] 勾选「已锁定」")
-        self.click(locked_pos[0], locked_pos[1], wait=0.35)
+        self.click(locked_pos[0], locked_pos[1], wait=0.30)
 
-        # Loop batch unlock (max 500 per batch)
-        for batch in range(1, 20):
+        # CRITICAL: 切换锁定 button lives in the 属性 tab!
+        self.log("  [界面导航] 切回「属性」页签以操作「切换锁定」...")
+        self.click(*UI["tab_attr"], wait=0.30)
+
+        # Loop batch unlock (max 500 per batch) until toast 没有符合条件的对象 or no popup
+        for batch in range(1, 25):
             self.log(f"  [批量解锁] 第 {batch} 轮...")
             self._click_toggle_lock_button()
-            popup = self.ocr_region(0.22, 0.22, 0.78, 0.82)
+
+            popup = self.ocr_region(0.22, 0.18, 0.78, 0.82)
+            all_txt = " ".join(t for _, _, t in popup)
+            if "没有符合条件" in all_txt:
+                self.log("  ✓ 已无更多可解锁的 0 级遗器，全部解锁完成！")
+                break
+
             unlock_radio = None
             confirm_btn = None
             cancel_btn = None
             for cx, cy, txt in popup:
                 if "批量解锁" in txt:
                     unlock_radio = (cx, cy)
-                elif "确认解锁" in txt or "确认锁定" in txt or txt == "确认":
+                elif "确认解锁" in txt:
                     confirm_btn = (cx, cy)
                 elif txt == "取消":
                     cancel_btn = (cx, cy)
 
             if unlock_radio is None and confirm_btn is None:
-                self.log("  ✓ 已无更多可解锁的 0 级遗器，全部解锁完成！")
+                self.log("  ✓ 未弹出解锁确认框（已全部解锁完毕）！")
                 break
 
-            if unlock_radio is not None:
+            # If popup defaulted to 批量锁定 instead of 批量解锁, switch radio first
+            if confirm_btn is None and unlock_radio is not None:
                 self.click(unlock_radio[0], unlock_radio[1], wait=0.25)
-                # Re-scan confirm button after switching to 批量解锁
                 popup = self.ocr_region(0.22, 0.55, 0.78, 0.82)
-                confirm_btn = None
                 for cx, cy, txt in popup:
                     if "确认解锁" in txt or txt == "确认":
                         confirm_btn = (cx, cy)
@@ -778,14 +835,14 @@ class HSRAutomator:
                 self.log("  ✓ 已无更多可解锁的 0 级遗器，全部解锁完成！")
                 break
 
-        # Reset filter back to 属性 tab
+        # Reset filter and return to 背包 -> 遗器 baseline
         self.click(*UI["reset_btn"], wait=0.25)
-        self.click(*UI["tab_attr"], wait=0.20)
+        self.return_to_bag_relics()
         if progress_cb:
             progress_cb(100.0)
 
     # ------------------------------------------------------------------
-    # Optional Workflow 3: Apply saved presets 01..30 & lock
+    # Optional Workflow 3: Apply saved presets & lock (from 背包 -> 遗器)
     # ------------------------------------------------------------------
     def run_apply_saved_presets(
         self,
@@ -797,46 +854,42 @@ class HSRAutomator:
             raise AbortError("没有可轮询的方案名称。")
         total = len(targets)
         self.log(f"\n══ 开始执行：一键轮询已存方案 ({targets[0]} ~ {targets[-1]}，共 {total} 个) ══")
+        self.ensure_bag_filter_open()
 
         for idx, name in enumerate(targets, 1):
             self.log(f"\n── 应用已存方案 [{name}] ({idx}/{total}) ──")
-            self.click(*UI["preset_list_btn"], wait=0.40)
+            self.click(*UI["preset_list_btn"], wait=0.45)
 
-            # Scroll preset list to find exact preset name
+            # 我的筛选方案 is full-screen: preset list is on the LEFT sidebar (x: 0.02..0.25, y: 0.10..0.86)
             found_pos = None
-            self.scroll(*UI["scroll_center"], ticks=30, wait=0.18, fast=True)
             prev_img: Optional[np.ndarray] = None
             stagnant = 0
-            for _ in range(18):
-                crop = self.grab_crop(0.22, 0.25, 0.78, 0.76)
+            for _ in range(28):
+                crop = self.grab_crop(0.02, 0.10, 0.25, 0.86)
                 if prev_img is not None:
                     diff = float(np.abs(crop.astype(np.float32) - prev_img.astype(np.float32)).mean())
                     stagnant = stagnant + 1 if diff < 1.5 else 0
                 prev_img = crop
 
-                items = self.ocr_region(0.22, 0.25, 0.78, 0.76)
+                items = self.ocr_region(0.02, 0.10, 0.25, 0.86)
                 for cx, cy, txt in items:
-                    if txt.strip() == name:
+                    if txt.strip() == name and 0.11 <= cy <= 0.84:
                         found_pos = (cx, cy)
                         break
                 if found_pos is not None or stagnant >= 2:
                     break
-                self.scroll(*UI["scroll_center"], ticks=-4, wait=0.22)
+                self.scroll(*UI["presets_left_scroll"], ticks=-5, wait=0.22)
 
             if found_pos is None:
-                self.log(f"  [跳过] 筛选方案列表中未找到「{name}」，关闭弹窗继续下一个。")
-                self.send_key(win32con.VK_ESCAPE)
-                self.sleep(0.30)
+                self.log(f"  [跳过] 左侧方案列表中未找到「{name}」，返回继续下一个。")
+                self.click(*UI["page_close_x"], wait=0.35)
                 continue
 
-            self.click(found_pos[0], found_pos[1], wait=0.25)
-            # Click confirm / 应用 if modal stays open
-            btns = self.ocr_region(0.25, 0.65, 0.78, 0.85)
-            for cx, cy, txt in btns:
-                if txt in ("确认", "应用", "使用"):
-                    self.click(cx, cy, wait=0.35)
-                    break
+            # Click preset card on left sidebar, then click 应用 at bottom-right (0.888, 0.912)
+            self.click(0.12, found_pos[1], wait=0.25)
+            self.click(*UI["presets_apply_btn"], wait=0.50)
 
+            # Back on 背包 -> 遗器 with filter drawer open: blast-scroll to bottom & lock!
             self.click_toggle_lock_and_confirm()
             if progress_cb:
                 progress_cb(idx / total * 100.0)
@@ -845,31 +898,21 @@ class HSRAutomator:
         self.log("\n✓ 已存方案全部轮询锁定完成！")
 
     # ------------------------------------------------------------------
-    # Optional Workflow 4: Auto-salvage unlocked 0-level relics (SAFE)
+    # Optional Workflow 4: Auto-salvage unlocked 0-level relics (from 背包 -> 遗器)
     # ------------------------------------------------------------------
     def run_auto_salvage_lv0(self, progress_cb: Optional[Callable[[float], None]] = None) -> None:
         self.log("\n══ 开始执行：自动分解未锁定 0 级遗器 ══")
-        top_txt = " ".join(t for _, _, t in self.ocr_region(0.02, 0.02, 0.30, 0.14))
-        if "分解" not in top_txt:
-            raise AbortError("安全拦截：请先进入【遗器分解】页面（并关闭筛选抽屉与「包含已强化遗器」），再运行自动分解！")
+        self.enter_salvage_page()
 
-        for batch in range(1, 20):
+        # If filter drawer happens to be open on salvage page, close it by clicking funnel icon
+        if self.is_filter_drawer_open():
+            self.click(*UI["salvage_filter_btn"], wait=0.35)
+
+        for batch in range(1, 25):
             self.log(f"  [自动分解] 第 {batch} 轮扫描...")
-            bottom_items = self.ocr_region(0.40, 0.84, 0.96, 0.97)
-            quick_sel = None
-            salvage_btn = None
-            for cx, cy, txt in bottom_items:
-                if "快速选择" in txt:
-                    quick_sel = (cx, cy)
-                elif txt == "分解":
-                    salvage_btn = (cx, cy)
+            self.click(*UI["salvage_quick_sel"], wait=0.40)
 
-            if quick_sel is None or salvage_btn is None:
-                raise AbortError("未在底部找到「快速选择」和「分解」按钮，请先关闭右侧筛选面板并停留在遗器分解主界面。")
-
-            self.click(quick_sel[0], quick_sel[1], wait=0.40)
-
-            # Check if 快速选择 opened a confirmation/rarity popup
+            # If 快速选择 opened a confirmation/rarity popup, click 确认
             popup = self.ocr_region(0.22, 0.25, 0.78, 0.82)
             for cx, cy, txt in popup:
                 if txt == "确认":
@@ -877,15 +920,14 @@ class HSRAutomator:
                     break
 
             # Verify selected count > 0
-            sel_txt = " ".join(t for _, _, t in self.ocr_region(0.15, 0.82, 0.45, 0.90))
+            sel_txt = " ".join(t for _, _, t in self.ocr_region(0.24, 0.80, 0.45, 0.88))
             if "0/500" in sel_txt:
                 self.log("  ✓ 已选数量 0/500，所有可分解的未锁定 0 级遗器已清理完毕！")
                 break
 
             self.log(f"  [自动分解] 点击「分解」({sel_txt.strip() or '已选中'})...")
-            self.click(salvage_btn[0], salvage_btn[1], wait=0.45)
+            self.click(*UI["salvage_do_btn"], wait=0.45)
 
-            # Confirm salvage popup
             popup2 = self.ocr_region(0.22, 0.25, 0.78, 0.85)
             confirmed = False
             for cx, cy, txt in popup2:
@@ -903,6 +945,7 @@ class HSRAutomator:
             if progress_cb:
                 progress_cb(min(95.0, batch * 15.0))
 
+        self.return_to_bag_relics()
         if progress_cb:
             progress_cb(100.0)
         self.log("✓ 自动分解流程结束！")
