@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-Core automation engine for HSR Relic Auto-Filter & Lock.
-Pure foreground OCR + simulated mouse clicks; never reads/writes game memory.
+Core automation engine for HSR Relic Cleaner.
+Pure foreground OCR + simulated mouse/keyboard input; never reads/writes game memory.
 """
 
 from __future__ import annotations
@@ -35,7 +35,10 @@ UI = {
     "sub_entry": (0.850, 0.567),
     "toggle_lock": (0.788, 0.691),
     "reset_btn": (0.736, 0.917),
+    "preset_list_btn": (0.819, 0.918),
     "save_preset_btn": (0.935, 0.918),
+    "tab_attr": (0.785, 0.098),
+    "tab_status": (0.915, 0.097),
     "modal_clear": (0.401, 0.749),
     "modal_confirm": (0.618, 0.749),
     "modal_close": (0.782, 0.251),
@@ -96,21 +99,18 @@ class AbortError(Exception):
 
 
 def get_app_dir() -> Path:
-    """Directory where the exe (or script) resides; user-editable configs live here."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
 
 
 def get_bundled_resource(name: str) -> Path:
-    """Path to a bundled read-only resource inside PyInstaller _MEIPASS or script dir."""
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS) / name
     return Path(__file__).resolve().parent / name
 
 
 def ensure_default_plans_file() -> Path:
-    """Ensures plans.json exists next to the exe/script; copies bundled default if missing."""
     external = get_app_dir() / "plans.json"
     if not external.exists():
         bundled = get_bundled_resource("plans.json")
@@ -155,6 +155,28 @@ def find_hsr_window() -> Optional[Tuple[int, Tuple[int, int, int, int]]]:
     if x1 - x0 <= 0 or y1 - y0 <= 0:
         return None
     return hwnd, (x0, y0, x1 - x0, y1 - y0)
+
+
+def focus_hsr_window(hwnd: int) -> bool:
+    """Automatically brings the Star Rail window to the foreground."""
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            time.sleep(0.15)
+        # Tap Alt once to allow SetForegroundWindow across processes on Windows
+        win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+        time.sleep(0.02)
+        win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.03)
+        win32gui.SetForegroundWindow(hwnd)
+        win32gui.BringWindowToTop(hwnd)
+        for _ in range(15):
+            if win32gui.GetForegroundWindow() == hwnd:
+                return True
+            time.sleep(0.05)
+        return win32gui.GetForegroundWindow() == hwnd
+    except Exception:
+        return win32gui.GetForegroundWindow() == hwnd
 
 
 def normalize_set_name(s: str) -> str:
@@ -272,7 +294,7 @@ class HSRAutomator:
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         self.sleep(wait)
 
-    def scroll(self, nx: float, ny: float, ticks: int, wait: float = 0.22, fast: bool = False) -> None:
+    def scroll(self, nx: float, ny: float, ticks: int, wait: float = 0.20, fast: bool = False) -> None:
         self.ensure_foreground()
         self.check_mouse_hijack()
         px, py = self.to_px(nx, ny)
@@ -280,7 +302,6 @@ class HSRAutomator:
         self._last_pos = (px, py)
         time.sleep(0.02)
         if fast:
-            # Blast-scroll in larger wheel chunks to reach top/bottom almost instantly
             chunk = -600 if ticks < 0 else 600
             reps = max(1, (abs(ticks) + 4) // 5)
             for _ in range(reps):
@@ -342,8 +363,7 @@ class HSRAutomator:
 
     def open_drawer_section(self, section_name: str) -> None:
         drawer_x, drawer_y = 0.850, 0.500
-        # Fast scroll to top of drawer
-        self.scroll(drawer_x, drawer_y, ticks=40, wait=0.18, fast=True)
+        self.scroll(drawer_x, drawer_y, ticks=40, wait=0.16, fast=True)
         prev_img: Optional[np.ndarray] = None
         stagnant = 0
         for _ in range(18):
@@ -372,21 +392,21 @@ class HSRAutomator:
                     candidates.sort(key=lambda p: p[1])
                     _, cy = candidates[0]
                     if cy <= 0.865:
-                        self.click(0.850, cy, wait=0.30)
+                        self.click(0.850, cy, wait=0.28)
                         return
-                self.scroll(drawer_x, drawer_y, ticks=-5, wait=0.18)
+                self.scroll(drawer_x, drawer_y, ticks=-5, wait=0.16)
                 continue
             if stagnant >= 2:
                 break
-            self.scroll(drawer_x, drawer_y, ticks=-8, wait=0.18)
+            self.scroll(drawer_x, drawer_y, ticks=-8, wait=0.16)
         raise AbortError(f"在右侧筛选栏未找到「{section_name} -> 点击选择」，请确认处于筛选面板。")
 
     def select_sets_in_tab(self, tab_key: str, target_sets: List[str]) -> List[str]:
         if not target_sets:
             return []
-        self.click(*UI[tab_key], wait=0.25)
+        self.click(*UI[tab_key], wait=0.24)
         remaining = set(target_sets)
-        self.scroll(*UI["scroll_center"], ticks=30, wait=0.20, fast=True)
+        self.scroll(*UI["scroll_center"], ticks=30, wait=0.18, fast=True)
 
         prev_img: Optional[np.ndarray] = None
         stagnant = 0
@@ -412,14 +432,14 @@ class HSRAutomator:
                 matched = match_set_name(txt, remaining)
                 if matched:
                     self.log(f"    [套装] {matched}")
-                    self.click(cx, cy, wait=0.12)
+                    self.click(cx, cy, wait=0.11)
                     remaining.remove(matched)
                     if not remaining:
                         break
 
             if not remaining or stagnant >= 2:
                 break
-            self.scroll(*UI["scroll_center"], ticks=-4, wait=0.22)
+            self.scroll(*UI["scroll_center"], ticks=-4, wait=0.20)
 
         return sorted(remaining)
 
@@ -429,9 +449,9 @@ class HSRAutomator:
             targets = main_stats.get(part)
             if not targets:
                 continue
-            self.click(*PART_TABS[part], wait=0.22)
+            self.click(*PART_TABS[part], wait=0.20)
             remaining = set(targets)
-            self.scroll(*UI["scroll_center"], ticks=12, wait=0.16, fast=True)
+            self.scroll(*UI["scroll_center"], ticks=12, wait=0.15, fast=True)
             prev_img: Optional[np.ndarray] = None
             stagnant = 0
 
@@ -457,19 +477,19 @@ class HSRAutomator:
                     matched = match_stat_name(txt, remaining, MAIN_STAT_ALIASES)
                     if matched:
                         self.log(f"    [主属性·{part}] {matched}")
-                        self.click(cx, cy, wait=0.12)
+                        self.click(cx, cy, wait=0.11)
                         remaining.remove(matched)
                         if not remaining:
                             break
 
                 if not remaining or stagnant >= 2:
                     break
-                self.scroll(*UI["scroll_center"], ticks=-4, wait=0.20)
+                self.scroll(*UI["scroll_center"], ticks=-4, wait=0.18)
 
             for m in sorted(remaining):
                 missing.append(f"{part}·{m}")
 
-        self.click(*UI["modal_confirm"], wait=0.30)
+        self.click(*UI["modal_confirm"], wait=0.28)
         return missing
 
     def select_sub_stats(self, sub_stats: List[str], min_count: int) -> List[str]:
@@ -485,14 +505,14 @@ class HSRAutomator:
                 break
         if min_count > cur_num:
             for _ in range(min_count - cur_num):
-                self.click(*UI["sub_plus"], wait=0.12)
+                self.click(*UI["sub_plus"], wait=0.11)
         elif min_count < cur_num:
             for _ in range(cur_num - min_count):
-                self.click(*UI["sub_minus"], wait=0.12)
+                self.click(*UI["sub_minus"], wait=0.11)
         self.log(f"    [副属性] 有效词条数: {min_count}")
 
         remaining = set(sub_stats)
-        self.scroll(*UI["scroll_center"], ticks=12, wait=0.18, fast=True)
+        self.scroll(*UI["scroll_center"], ticks=12, wait=0.16, fast=True)
         for pass_idx in range(3):
             if not remaining:
                 break
@@ -503,14 +523,14 @@ class HSRAutomator:
                 matched = match_stat_name(txt, remaining, SUB_STAT_ALIASES)
                 if matched:
                     self.log(f"    [副属性] {matched}")
-                    self.click(cx, cy, wait=0.12)
+                    self.click(cx, cy, wait=0.11)
                     remaining.remove(matched)
                     if not remaining:
                         break
             if remaining and pass_idx < 2:
-                self.scroll(*UI["scroll_center"], ticks=-6, wait=0.20)
+                self.scroll(*UI["scroll_center"], ticks=-6, wait=0.18)
 
-        self.click(*UI["modal_confirm"], wait=0.30)
+        self.click(*UI["modal_confirm"], wait=0.28)
         return sorted(remaining)
 
     def save_filter_preset(self, preset_name: str) -> None:
@@ -549,14 +569,11 @@ class HSRAutomator:
         else:
             self.log("  [保存方案] 未见命名弹窗，继续锁定。")
 
-    def click_toggle_lock_and_confirm(self) -> None:
-        """Blast-scrolls right drawer directly to bottom in one go, then clicks 切换锁定 -> 确认锁定."""
+    def _click_toggle_lock_button(self) -> None:
         drawer_x, drawer_y = 0.850, 0.500
         pos: Optional[Tuple[float, float]] = None
-
-        # Blast straight to bottom (up to 3 fast bursts for very long 25+ set lists)
-        for attempt in range(3):
-            self.scroll(drawer_x, drawer_y, ticks=-55, wait=0.22, fast=True)
+        for _ in range(3):
+            self.scroll(drawer_x, drawer_y, ticks=-55, wait=0.20, fast=True)
             items = self.ocr_region(0.70, 0.13, 0.99, 0.875)
             for cx, cy, txt in items:
                 if txt == "切换锁定" and 0.14 <= cy <= 0.865:
@@ -564,12 +581,14 @@ class HSRAutomator:
                     break
             if pos is not None:
                 break
-
         if pos is None:
             raise AbortError("在右侧筛选栏底部未找到「切换锁定」按钮。")
-
-        self.log("  [快速锁定] 点击「切换锁定」...")
         self.click(pos[0], pos[1], wait=0.50)
+
+    def click_toggle_lock_and_confirm(self) -> bool:
+        """Blast-scrolls to bottom, clicks 切换锁定 -> 确认锁定. Returns True if locked any."""
+        self.log("  [快速锁定] 滚到底部并点击「切换锁定」...")
+        self._click_toggle_lock_button()
 
         popup = self.ocr_region(0.22, 0.22, 0.78, 0.82)
         confirm_pos: Optional[Tuple[float, float]] = None
@@ -583,11 +602,13 @@ class HSRAutomator:
         if confirm_pos is not None:
             self.log("  [快速锁定] 点击「确认锁定」")
             self.click(confirm_pos[0], confirm_pos[1], wait=0.40)
-        elif cancel_pos is not None:
+            return True
+        if cancel_pos is not None:
             self.log("  [快速锁定] 无新的未锁定遗器，关闭弹窗")
-            self.click(cancel_pos[0], cancel_pos[1], wait=0.28)
-        else:
-            self.log("  [快速锁定] 无匹配遗器（未弹出确认框），继续下一步")
+            self.click(cancel_pos[0], cancel_pos[1], wait=0.25)
+            return False
+        self.log("  [快速锁定] 无匹配遗器（未弹出确认框）")
+        return False
 
     def run_step(
         self,
@@ -601,14 +622,10 @@ class HSRAutomator:
         preset_label = f"{preset_prefix}{idx:02d}" if isinstance(idx, int) else f"{preset_prefix}EX"
         self.log(f"\n── 第 {idx} 步 ({'/'.join(step['parts'])}) ──")
 
-        # 1. Reset filter
-        self.click(*UI["reset_btn"], wait=0.30)
-
-        # 2. Optional 5-star filter
+        self.click(*UI["reset_btn"], wait=0.28)
         if only_5star:
             self.click(*UI["rarity_5"], wait=0.12)
 
-        # 3. Sub -> Main -> Sets
         missing_sub: List[str] = []
         if step["sub_stats"]:
             self.open_drawer_section("副属性")
@@ -622,7 +639,7 @@ class HSRAutomator:
             self.open_drawer_section("套装")
             missing_sets.extend(self.select_sets_in_tab("tab_cavern", step["cavern_sets"]))
             missing_sets.extend(self.select_sets_in_tab("tab_planar", step["planar_sets"]))
-            self.click(*UI["modal_confirm"], wait=0.30)
+            self.click(*UI["modal_confirm"], wait=0.28)
 
         if missing_sets or missing_main or missing_sub:
             msg = f"第 {idx} 步有未识别项："
@@ -635,10 +652,11 @@ class HSRAutomator:
             self.log(f"  [警告] {msg}")
             if self.confirm_fn:
                 self._last_pos = None
-                act = self.confirm_fn(msg + "\n\n请在游戏内手动补勾并锁定，然后点「确定」继续下一步，或点「取消」停止。")
+                act = self.confirm_fn(msg + "\n\n请在游戏内手动补勾并锁定，然后点「确定」继续下一步。")
                 if act != "ok":
                     raise AbortError("用户取消继续。")
-                self.sleep(2.5)
+                focus_hsr_window(self.hwnd)
+                self.sleep(0.6)
                 self._last_pos = None
                 return
             raise AbortError(msg)
@@ -652,10 +670,204 @@ class HSRAutomator:
         else:
             self._last_pos = None
             if self.confirm_fn:
-                act = self.confirm_fn(f"第 {idx} 步条件已全部勾好！\n请核对游戏画面，点「确定」执行锁定并继续下一步。")
+                act = self.confirm_fn(f"第 {idx} 步条件已全部勾好！\n确认无误后点「确定」自动切回游戏锁定并继续。")
                 if act != "ok":
                     raise AbortError("用户取消继续。")
-                self.sleep(2.0)
+                focus_hsr_window(self.hwnd)
+                self.sleep(0.5)
                 self._last_pos = None
                 self.click_toggle_lock_and_confirm()
                 self.log(f"  ✓ 第 {idx} 步完成")
+
+    # ------------------------------------------------------------------
+    # Optional Workflow 2: Unlock ALL 0-level relics (SAFE: salvage page only)
+    # ------------------------------------------------------------------
+    def run_unlock_all_lv0(self, progress_cb: Optional[Callable[[float], None]] = None) -> None:
+        self.log("\n══ 开始执行：全部解除锁定（仅限 0 级遗器） ══")
+        top_txt = " ".join(t for _, _, t in self.ocr_region(0.02, 0.02, 0.30, 0.14))
+        if "分解" not in top_txt:
+            raise AbortError("安全拦截：请先进入【遗器分解】页面（确保关闭右上角「包含已强化遗器」），再运行全部解锁！")
+
+        # Reset filter, switch to 状态 tab, select 已锁定
+        self.click(*UI["reset_btn"], wait=0.30)
+        self.click(*UI["tab_status"], wait=0.25)
+
+        items = self.ocr_region(0.70, 0.13, 0.99, 0.70)
+        locked_pos = None
+        for cx, cy, txt in items:
+            if txt == "已锁定":
+                locked_pos = (cx, cy)
+                break
+        if locked_pos is None:
+            raise AbortError("在「状态」页签下未找到「已锁定」选项，请确认已打开右侧筛选面板。")
+        self.log("  [状态筛选] 勾选「已锁定」")
+        self.click(locked_pos[0], locked_pos[1], wait=0.35)
+
+        # Loop batch unlock (max 500 per batch)
+        for batch in range(1, 20):
+            self.log(f"  [批量解锁] 第 {batch} 轮...")
+            self._click_toggle_lock_button()
+            popup = self.ocr_region(0.22, 0.22, 0.78, 0.82)
+            unlock_radio = None
+            confirm_btn = None
+            cancel_btn = None
+            for cx, cy, txt in popup:
+                if "批量解锁" in txt:
+                    unlock_radio = (cx, cy)
+                elif "确认解锁" in txt or "确认锁定" in txt or txt == "确认":
+                    confirm_btn = (cx, cy)
+                elif txt == "取消":
+                    cancel_btn = (cx, cy)
+
+            if unlock_radio is None and confirm_btn is None:
+                self.log("  ✓ 已无更多可解锁的 0 级遗器，全部解锁完成！")
+                break
+
+            if unlock_radio is not None:
+                self.click(unlock_radio[0], unlock_radio[1], wait=0.25)
+                # Re-scan confirm button after switching to 批量解锁
+                popup = self.ocr_region(0.22, 0.55, 0.78, 0.82)
+                confirm_btn = None
+                for cx, cy, txt in popup:
+                    if "确认解锁" in txt or txt == "确认":
+                        confirm_btn = (cx, cy)
+                        break
+
+            if confirm_btn is not None:
+                self.log(f"  [批量解锁] 点击「确认解锁」(第 {batch} 轮)")
+                self.click(confirm_btn[0], confirm_btn[1], wait=0.65)
+                if progress_cb:
+                    progress_cb(min(95.0, batch * 15.0))
+            else:
+                if cancel_btn is not None:
+                    self.click(cancel_btn[0], cancel_btn[1], wait=0.25)
+                self.log("  ✓ 已无更多可解锁的 0 级遗器，全部解锁完成！")
+                break
+
+        # Reset filter back to 属性 tab
+        self.click(*UI["reset_btn"], wait=0.25)
+        self.click(*UI["tab_attr"], wait=0.20)
+        if progress_cb:
+            progress_cb(100.0)
+
+    # ------------------------------------------------------------------
+    # Optional Workflow 3: Apply saved presets 01..30 & lock
+    # ------------------------------------------------------------------
+    def run_apply_saved_presets(
+        self,
+        start: int,
+        end: int,
+        progress_cb: Optional[Callable[[float], None]] = None,
+    ) -> None:
+        targets = [f"{i:02d}" for i in range(start, end + 1)]
+        total = len(targets)
+        self.log(f"\n══ 开始执行：一键轮询已存方案 ({targets[0]}~{targets[-1]}) 并批量锁定 ══")
+
+        for idx, name in enumerate(targets, 1):
+            self.log(f"\n── 应用已存方案 [{name}] ({idx}/{total}) ──")
+            self.click(*UI["preset_list_btn"], wait=0.40)
+
+            # Scroll preset list to find exact preset name
+            found_pos = None
+            self.scroll(*UI["scroll_center"], ticks=30, wait=0.18, fast=True)
+            prev_img: Optional[np.ndarray] = None
+            stagnant = 0
+            for _ in range(18):
+                crop = self.grab_crop(0.22, 0.25, 0.78, 0.76)
+                if prev_img is not None:
+                    diff = float(np.abs(crop.astype(np.float32) - prev_img.astype(np.float32)).mean())
+                    stagnant = stagnant + 1 if diff < 1.5 else 0
+                prev_img = crop
+
+                items = self.ocr_region(0.22, 0.25, 0.78, 0.76)
+                for cx, cy, txt in items:
+                    if txt.strip() == name:
+                        found_pos = (cx, cy)
+                        break
+                if found_pos is not None or stagnant >= 2:
+                    break
+                self.scroll(*UI["scroll_center"], ticks=-4, wait=0.22)
+
+            if found_pos is None:
+                self.log(f"  [跳过] 筛选方案列表中未找到「{name}」，关闭弹窗继续下一个。")
+                self.send_key(win32con.VK_ESCAPE)
+                self.sleep(0.30)
+                continue
+
+            self.click(found_pos[0], found_pos[1], wait=0.25)
+            # Click confirm / 应用 if modal stays open
+            btns = self.ocr_region(0.25, 0.65, 0.78, 0.85)
+            for cx, cy, txt in btns:
+                if txt in ("确认", "应用", "使用"):
+                    self.click(cx, cy, wait=0.35)
+                    break
+
+            self.click_toggle_lock_and_confirm()
+            if progress_cb:
+                progress_cb(idx / total * 100.0)
+
+        self.click(*UI["reset_btn"], wait=0.25)
+        self.log("\n✓ 已存方案全部轮询锁定完成！")
+
+    # ------------------------------------------------------------------
+    # Optional Workflow 4: Auto-salvage unlocked 0-level relics (SAFE)
+    # ------------------------------------------------------------------
+    def run_auto_salvage_lv0(self, progress_cb: Optional[Callable[[float], None]] = None) -> None:
+        self.log("\n══ 开始执行：自动分解未锁定 0 级遗器 ══")
+        top_txt = " ".join(t for _, _, t in self.ocr_region(0.02, 0.02, 0.30, 0.14))
+        if "分解" not in top_txt:
+            raise AbortError("安全拦截：请先进入【遗器分解】页面（并关闭筛选抽屉与「包含已强化遗器」），再运行自动分解！")
+
+        for batch in range(1, 20):
+            self.log(f"  [自动分解] 第 {batch} 轮扫描...")
+            bottom_items = self.ocr_region(0.40, 0.84, 0.96, 0.97)
+            quick_sel = None
+            salvage_btn = None
+            for cx, cy, txt in bottom_items:
+                if "快速选择" in txt:
+                    quick_sel = (cx, cy)
+                elif txt == "分解":
+                    salvage_btn = (cx, cy)
+
+            if quick_sel is None or salvage_btn is None:
+                raise AbortError("未在底部找到「快速选择」和「分解」按钮，请先关闭右侧筛选面板并停留在遗器分解主界面。")
+
+            self.click(quick_sel[0], quick_sel[1], wait=0.40)
+
+            # Check if 快速选择 opened a confirmation/rarity popup
+            popup = self.ocr_region(0.22, 0.25, 0.78, 0.82)
+            for cx, cy, txt in popup:
+                if txt == "确认":
+                    self.click(cx, cy, wait=0.35)
+                    break
+
+            # Verify selected count > 0
+            sel_txt = " ".join(t for _, _, t in self.ocr_region(0.15, 0.82, 0.45, 0.90))
+            if "0/500" in sel_txt:
+                self.log("  ✓ 已选数量 0/500，所有可分解的未锁定 0 级遗器已清理完毕！")
+                break
+
+            self.log(f"  [自动分解] 点击「分解」({sel_txt.strip() or '已选中'})...")
+            self.click(salvage_btn[0], salvage_btn[1], wait=0.45)
+
+            # Confirm salvage popup
+            popup2 = self.ocr_region(0.22, 0.25, 0.78, 0.85)
+            confirmed = False
+            for cx, cy, txt in popup2:
+                if txt in ("确认", "确认分解"):
+                    self.click(cx, cy, wait=0.80)
+                    confirmed = True
+                    break
+            if not confirmed:
+                self.log("  [自动分解] 未见分解确认弹窗，结束分解流程。")
+                break
+
+            # Dismiss reward popup by clicking blank area
+            self.sleep(0.55)
+            self.click(0.50, 0.88, wait=0.45)
+            if progress_cb:
+                progress_cb(min(95.0, batch * 15.0))
+
+        if progress_cb:
+            progress_cb(100.0)
+        self.log("✓ 自动分解流程结束！")
