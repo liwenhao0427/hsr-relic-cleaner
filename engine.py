@@ -604,8 +604,8 @@ class HSRAutomator:
 
         popup = self.ocr_region(0.22, 0.22, 0.78, 0.82)
         all_txt = " ".join(t for _, _, t in popup)
-        if "上限" in all_txt or "已满" in all_txt:
-            self.log("  [保存方案] 方案数量已达上限，后续步骤自动跳过保存。")
+        if any(k in all_txt for k in ("上限", "已满", "最多")):
+            self.log("  [保存方案] 游戏内筛选方案已达 30 个上限，后续步骤将自动跳过保存、继续锁定。")
             self.preset_full = True
             for cx, cy, txt in popup:
                 if txt in ("确认", "取消"):
@@ -630,35 +630,39 @@ class HSRAutomator:
             self.sleep(0.14)
             self.click(confirm_pos[0], confirm_pos[1], wait=0.38)
         else:
-            self.log("  [保存方案] 未见命名弹窗，继续锁定。")
+            # When preset count is already at the 30-slot cap, HSR shows a toast without opening the naming modal
+            self.log("  [保存方案] 未弹出保存窗口（游戏内方案可能已达 30 个上限），后续步骤自动跳过保存、继续锁定。")
+            self.preset_full = True
 
-    def _click_toggle_lock_button(self) -> None:
+    def _click_drawer_quick_action(self, action_text: str) -> None:
+        """Clicks 切换锁定 or 切换弃置 in the right-hand filter drawer."""
         drawer_x, drawer_y = 0.850, 0.500
         pos: Optional[Tuple[float, float]] = None
 
-        # First check if 切换锁定 is already visible (short presets don't need scrolling)
         items = self.ocr_region(0.70, 0.13, 0.99, 0.875)
         for cx, cy, txt in items:
-            if txt == "切换锁定" and 0.14 <= cy <= 0.865:
+            if txt == action_text and 0.14 <= cy <= 0.865:
                 pos = (cx, cy)
                 break
 
-        # Otherwise blast-scroll to bottom and wait for ScrollRect inertia to settle before clicking
         if pos is None:
             for _ in range(3):
                 self.scroll(drawer_x, drawer_y, ticks=-40, wait=0.28, fast=True)
                 items = self.ocr_region(0.70, 0.13, 0.99, 0.875)
                 for cx, cy, txt in items:
-                    if txt == "切换锁定" and 0.14 <= cy <= 0.865:
+                    if txt == action_text and 0.14 <= cy <= 0.865:
                         pos = (cx, cy)
                         break
                 if pos is not None:
                     break
 
         if pos is None:
-            raise AbortError("在右侧筛选栏底部未找到「切换锁定」按钮。")
-        self.log(f"  [切换锁定] 点击按钮 @ ({pos[0]:.3f}, {pos[1]:.3f})")
+            raise AbortError(f"在右侧筛选栏底部未找到「{action_text}」按钮。")
+        self.log(f"  [{action_text}] 点击按钮 @ ({pos[0]:.3f}, {pos[1]:.3f})")
         self.click(pos[0], pos[1], wait=0.55)
+
+    def _click_toggle_lock_button(self) -> None:
+        self._click_drawer_quick_action("切换锁定")
 
     def click_toggle_lock_and_confirm(self) -> bool:
         """Blast-scrolls to bottom, clicks 切换锁定 -> 确认锁定. Returns True if locked any."""
@@ -953,54 +957,89 @@ class HSRAutomator:
         self.log("\n✓ 已存方案全部轮询锁定完成！")
 
     # ------------------------------------------------------------------
-    # Optional Workflow 4: Auto-salvage unlocked 0-level relics (from 背包 -> 遗器)
+    # Optional Workflow 4: Mark all unlocked & non-discarded 0-level relics as 弃置
+    # (Safe: never clicks 分解; user performs final 1-click salvage themselves)
     # ------------------------------------------------------------------
-    def run_auto_salvage_lv0(self, progress_cb: Optional[Callable[[float], None]] = None) -> None:
-        self.log("\n══ 开始执行：自动分解未锁定 0 级遗器 ══")
+    def run_mark_discard_lv0(self, progress_cb: Optional[Callable[[float], None]] = None) -> None:
+        self.log("\n══ 开始执行：一键将未锁定、未弃置 0 级遗器设为「弃置」 ══")
         self.enter_salvage_page()
 
-        # If filter drawer happens to be open on salvage page, close it by clicking funnel icon
-        if self.is_filter_drawer_open():
-            self.click(*UI["salvage_filter_btn"], wait=0.35)
+        if not self.is_filter_drawer_open():
+            self.log("  [界面导航] 打开遗器分解筛选面板...")
+            self.click(*UI["salvage_filter_btn"], wait=0.40)
 
+        # Reset -> 状态 tab -> check 未锁定 + 未弃置 -> switch back to 属性 tab
+        self.click(*UI["reset_btn"], wait=0.30)
+        self.click(*UI["tab_status"], wait=0.28)
+
+        items = self.ocr_region(0.70, 0.13, 0.99, 0.65)
+        unlocked_pos = None
+        undiscarded_pos = None
+        for cx, cy, txt in items:
+            if txt == "未锁定":
+                unlocked_pos = (cx, cy)
+            elif txt == "未弃置":
+                undiscarded_pos = (cx, cy)
+
+        if unlocked_pos is None or undiscarded_pos is None:
+            raise AbortError("在「状态」页签下未找到「未锁定」或「未弃置」选项。")
+
+        self.log("  [状态筛选] 勾选「未锁定」+「未弃置」")
+        self.click(unlocked_pos[0], unlocked_pos[1], wait=0.25)
+        self.click(undiscarded_pos[0], undiscarded_pos[1], wait=0.25)
+
+        self.log("  [界面导航] 切回「属性」页签以操作「切换弃置」...")
+        self.click(*UI["tab_attr"], wait=0.30)
+
+        # Loop batch mark-discard (max 500 per batch) until 没有符合条件的对象 or no popup
         for batch in range(1, 25):
-            self.log(f"  [自动分解] 第 {batch} 轮扫描...")
-            self.click(*UI["salvage_quick_sel"], wait=0.40)
+            self.log(f"  [批量弃置] 第 {batch} 轮...")
+            self._click_drawer_quick_action("切换弃置")
 
-            # If 快速选择 opened a confirmation/rarity popup, click 确认
-            popup = self.ocr_region(0.22, 0.25, 0.78, 0.82)
+            popup = self.ocr_region(0.22, 0.18, 0.78, 0.82)
+            all_txt = " ".join(t for _, _, t in popup)
+            if "没有符合条件" in all_txt:
+                self.log("  ✓ 所有未锁定 0 级遗器均已标为「弃置」！")
+                break
+
+            discard_radio = None
+            confirm_btn = None
+            cancel_btn = None
             for cx, cy, txt in popup:
-                if txt == "确认":
-                    self.click(cx, cy, wait=0.35)
-                    break
+                if "批量弃置" in txt:
+                    discard_radio = (cx, cy)
+                elif "确认弃置" in txt or txt == "确认":
+                    confirm_btn = (cx, cy)
+                elif txt == "取消":
+                    cancel_btn = (cx, cy)
 
-            # Verify selected count > 0
-            sel_txt = " ".join(t for _, _, t in self.ocr_region(0.24, 0.80, 0.45, 0.88))
-            if "0/500" in sel_txt:
-                self.log("  ✓ 已选数量 0/500，所有可分解的未锁定 0 级遗器已清理完毕！")
+            if discard_radio is None and confirm_btn is None:
+                self.log("  ✓ 未弹出弃置确认框（已全部标记完成）！")
                 break
 
-            self.log(f"  [自动分解] 点击「分解」({sel_txt.strip() or '已选中'})...")
-            self.click(*UI["salvage_do_btn"], wait=0.45)
+            if confirm_btn is None and discard_radio is not None:
+                self.click(discard_radio[0], discard_radio[1], wait=0.25)
+                popup = self.ocr_region(0.22, 0.55, 0.78, 0.82)
+                for cx, cy, txt in popup:
+                    if "确认弃置" in txt or txt == "确认":
+                        confirm_btn = (cx, cy)
+                        break
 
-            popup2 = self.ocr_region(0.22, 0.25, 0.78, 0.85)
-            confirmed = False
-            for cx, cy, txt in popup2:
-                if txt in ("确认", "确认分解"):
-                    self.click(cx, cy, wait=0.80)
-                    confirmed = True
-                    break
-            if not confirmed:
-                self.log("  [自动分解] 未见分解确认弹窗，结束分解流程。")
+            if confirm_btn is not None:
+                self.log(f"  [批量弃置] 点击「确认弃置」(第 {batch} 轮)")
+                self.click(confirm_btn[0], confirm_btn[1], wait=0.65)
+                if progress_cb:
+                    progress_cb(min(95.0, batch * 15.0))
+            else:
+                if cancel_btn is not None:
+                    self.click(cancel_btn[0], cancel_btn[1], wait=0.25)
+                self.log("  ✓ 所有未锁定 0 级遗器均已标为「弃置」！")
                 break
 
-            # Dismiss reward popup by clicking blank area
-            self.sleep(0.55)
-            self.click(0.50, 0.88, wait=0.45)
-            if progress_cb:
-                progress_cb(min(95.0, batch * 15.0))
-
-        self.return_to_bag_relics()
+        # Reset filter and close filter drawer, staying on 遗器分解 so user can 1-click salvage discarded relics
+        self.click(*UI["reset_btn"], wait=0.25)
+        if self.is_filter_drawer_open():
+            self.click(*UI["salvage_filter_btn"], wait=0.30)
         if progress_cb:
             progress_cb(100.0)
-        self.log("✓ 自动分解流程结束！")
+        self.log("✓ 批量标为弃置完成！请直接在当前「遗器分解」页面点击快速选择/分解已弃置遗器。")

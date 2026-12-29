@@ -486,15 +486,16 @@ ABOUT_HTML = """
 <h3>快速编辑、自定义命名与 AI 协作</h3>
 <ul>
   <li>支持<b>新建方案 / 复制当前方案 / 重命名 / 删除</b>，并在「方案预览与编辑」页<b>双击任意步骤</b>打开游戏同款编辑窗口，可自定义每步的<code>游戏内保存方案名</code>（支持中文与数字，自动通过剪贴板粘贴输入）。</li>
+  <li>游戏内「我的筛选方案」<b>上限为 30 个</b>；若账号本身已有旧方案或总步骤超过 30，达到上限后脚本会自动跳过后续保存、继续正常锁定（建议先清理游戏内多余旧方案）。</li>
   <li>点击 <b>「复制 AI 编辑提示词」</b> 会复制完整的 JSON 规范与 60 套遗器官方名称，直接发给任意 AI Agent 即可帮你定制或升级新版本 <code>plans.json</code>。</li>
 </ul>
 
 <h3>推荐清理流程</h3>
 <ol>
-  <li>游戏停在 <b>背包 → 遗器</b>（或 <b>遗器分解</b>）顶部「全部」页签并点开左下角筛选面板。</li>
-  <li>（可选）若需彻底重筛 0 级胚子，先在「独立工具」执行 <b>全部解除锁定（仅限 0 级）</b>（仅允许在分解页执行，不碰已强化成品）。</li>
+  <li>游戏停在 <b>背包 → 遗器</b> 页面（无需提前点开筛选或分解）。</li>
+  <li>（可选）若需彻底重筛 0 级胚子，先在「独立工具」执行 <b>全部解除锁定（仅限 0 级）</b>（仅处理 0 级，绝不碰强化成品）。</li>
   <li>点击 <b>开始批量筛选并锁定</b>，程序自动将游戏切至前台并完成筛选、保存方案与高速滚底锁定。</li>
-  <li>全部锁完后，手动清理或使用「独立工具 → <b>自动分解未锁定 0 级遗器</b>」。</li>
+  <li>全部锁完后，可在「独立工具」执行 <b>批量将未锁定 0 级设为「弃置」</b>，最后由你自己在分解页一键快捷分解已弃置遗器（本工具永远不会直接点「分解」按钮）。</li>
 </ol>
 
 <h3>工作原理与免责声明</h3>
@@ -1184,8 +1185,9 @@ class RelicCleanerWindow(QMainWindow):
         opt_row.setSpacing(16)
         self.chk_5star = QCheckBox("只筛 5 星")
         self.chk_5star.setChecked(True)
-        self.chk_save_preset = QCheckBox("保存为游戏内筛选方案")
-        self.chk_save_preset.setChecked(True)  # Default ON per user request
+        self.chk_save_preset = QCheckBox("保存为游戏内筛选方案（游戏上限30个）")
+        self.chk_save_preset.setToolTip("崩铁游戏内筛选方案上限为 30 个；若已有旧方案导致超限，满后会自动跳过保存并继续锁定。")
+        self.chk_save_preset.setChecked(True)
         self.chk_semi = QCheckBox("半自动（每步确认）")
         opt_row.addWidget(self.chk_5star)
         opt_row.addWidget(self.chk_save_preset)
@@ -1388,24 +1390,24 @@ class RelicCleanerWindow(QMainWindow):
         l2.addWidget(self.btn_tool_presets)
         layout.addWidget(t2)
 
-        # Tool 3: Auto-salvage unlocked 0-level
+        # Tool 3: Mark all unlocked & non-discarded 0-level relics as 弃置 (safe, reversible)
         t3 = QFrame()
-        t3.setObjectName("DangerCard")
+        t3.setObjectName("Card")
         l3 = QHBoxLayout(t3)
         l3.setContentsMargins(14, 12, 14, 12)
         v3 = QVBoxLayout()
-        lbl3 = QLabel("🗑  自动分解未锁定 0 级遗器（不可逆，带二次确认）")
-        lbl3.setStyleSheet("color: #C93636; font-size: 13px; font-weight: 700;")
-        desc3 = QLabel("基准画面：【背包 → 遗器】页面。请先锁完再拆！自动进入遗器分解页面循环「快速选择 → 分解 → 确认」直到清空未锁定 0 级遗器。")
+        lbl3 = QLabel("🏷  批量将未锁定 0 级遗器设为「弃置」（安全可逆，不直接分解）")
+        lbl3.setObjectName("CardTitle")
+        desc3 = QLabel("基准画面：【背包 → 遗器】页面。请先跑完锁定！自动进入遗器分解页筛选「未锁定 + 未弃置」并分批设为弃置，结束后留在分解页由你亲自一键分解已弃置遗器。")
         desc3.setObjectName("Muted")
         desc3.setWordWrap(True)
         v3.addWidget(lbl3)
         v3.addWidget(desc3)
         l3.addLayout(v3, 1)
-        self.btn_tool_salvage = QPushButton("执行自动分解")
-        self.btn_tool_salvage.setObjectName("DangerBtn")
+        self.btn_tool_salvage = QPushButton("批量标为弃置")
+        self.btn_tool_salvage.setObjectName("AccentBtn")
         self.btn_tool_salvage.setCursor(Qt.PointingHandCursor)
-        self.btn_tool_salvage.clicked.connect(self._start_auto_salvage)
+        self.btn_tool_salvage.clicked.connect(self._start_mark_discard)
         l3.addWidget(self.btn_tool_salvage)
         layout.addWidget(t3)
 
@@ -1875,19 +1877,19 @@ class RelicCleanerWindow(QMainWindow):
             lambda auto: auto.run_apply_saved_presets(names, progress_cb=lambda p: self.sig_progress.emit(int(p))),
         )
 
-    def _start_auto_salvage(self) -> None:
-        ans = QMessageBox.warning(
+    def _start_mark_discard(self) -> None:
+        ans = QMessageBox.question(
             self,
-            "高危确认：自动分解未锁定 0 级遗器",
-            "分解操作不可撤销！请务必确认：\n\n1. 已跑完所有锁定步骤，需要保留的胚子都已上锁；\n2. 游戏停留在【背包 → 遗器】页面（脚本会自动进入遗器分解页，不开启「包含已强化遗器」）。\n\n确认开始自动分解？",
+            "确认执行：批量标为弃置（仅 0 级未锁定）",
+            "请确认：\n\n1. 已跑完所有锁定步骤，需要保留的胚子都已上锁；\n2. 游戏停留在【背包 → 遗器】页面。\n\n脚本会将所有「未锁定且未弃置」的 0 级遗器批量设为「弃置」（可逆、不直接分解），完成后由你自己在分解页一键分解已弃置遗器。是否开始？",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
         if ans != QMessageBox.Yes:
             return
         self._launch_worker(
-            "自动分解未锁定 0 级遗器",
-            lambda auto: auto.run_auto_salvage_lv0(progress_cb=lambda p: self.sig_progress.emit(int(p))),
+            "批量标为弃置（仅 0 级未锁定）",
+            lambda auto: auto.run_mark_discard_lv0(progress_cb=lambda p: self.sig_progress.emit(int(p))),
         )
 
     def closeEvent(self, event) -> None:
