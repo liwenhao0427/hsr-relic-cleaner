@@ -7,4 +7,6 @@ __pycache__/
 .venv/
 venv/
 .temp/
+.temp_*/
+showcase/
 *.log
