@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import copy
+import ctypes
 import json
 import os
 import sys
@@ -916,11 +917,23 @@ class FloatingHUD(QWidget):
 
         outer.addWidget(card)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # WDA_EXCLUDEFROMCAPTURE (0x11): visible to the user, 100% invisible to mss/OCR screen capture!
+        try:
+            ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), 0x00000011)
+        except Exception:
+            pass
+
     def show_over(self, rect: tuple) -> None:
         x0, y0, w, _h = rect
-        # Position at top-center (safe OCR-free strip y=8..82)
-        hx = x0 + max(10, (w - self.width()) // 2)
-        hy = y0 + 8
+        dpr = self.devicePixelRatioF() or 1.0
+        # Convert physical Win32 pixels -> Qt logical DIP pixels so 125%/150%/200% DPI aligns accurately
+        lx0 = int(x0 / dpr)
+        ly0 = int(y0 / dpr)
+        lw = int(w / dpr)
+        hx = lx0 + max(10, (lw - self.width()) // 2)
+        hy = ly0 + 8
         self.move(hx, hy)
         self.pbar.setValue(0)
         self.show()
