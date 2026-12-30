@@ -9,4 +9,6 @@ venv/
 .temp/
 .temp_*/
 showcase/
+promo-video/
+docs/
 *.log
